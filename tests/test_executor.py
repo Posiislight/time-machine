@@ -157,6 +157,47 @@ class ExecutorTests(unittest.TestCase):
         self.assertEqual(second['steps'][0]['state'], outcomes.UNCERTAIN)
         self.assertEqual(sorted(a['contact_id'] for _, a in self.client.calls), ['c1', 'c2'])
 
+    def test_refused_attempt_can_be_retried(self):
+        eid = self.created('c9')
+        tries = {'n': 0}
+
+        def delete(a):
+            tries['n'] += 1
+            if tries['n'] <= 2:
+                raise ConnectionRefusedError()
+            return ok()
+        self.client.handlers['delete_contact'] = delete
+        self.assertEqual(self.execute([eid], 'all')['steps'][0]['state'], outcomes.FAILED)
+        self.assertEqual(self.execute([eid], 'all')['steps'][0]['state'], outcomes.FAILED)   # a second refusal: a new key again
+        out = self.execute([eid], 'all')
+        self.assertEqual(out['steps'][0]['state'], outcomes.REPORTED)
+        self.assertEqual(len(self.client.calls), 3)   # exactly once per run
+        effects = self.s.effects(self.sid)
+        self.assertEqual(next(e for e in effects if e['id'] == eid)['status'], 'undone')
+        attempts = [e for e in effects if e.get('parent') == eid]
+        self.assertEqual(sorted(e['status'] for e in attempts), ['completed', 'not_completed', 'not_completed'])
+        self.assertEqual(len({e['operation_key'] for e in attempts}), 3)
+        self.assertEqual(self.execute([eid], 'all')['steps'], [])   # done: nothing left to recover
+        self.assertEqual(len(self.client.calls), 3)
+
+    def test_reconciled_not_completed_timeout_can_be_retried(self):
+        eid = self.created('c9')
+        tries = {'n': 0}
+
+        def delete(a):
+            tries['n'] += 1
+            if tries['n'] == 1:
+                raise TimeoutError()
+            return ok()
+        self.client.handlers['delete_contact'] = delete
+        self.assertEqual(self.execute([eid], 'all')['steps'][0]['state'], outcomes.UNCERTAIN)
+        self.assertEqual(self.execute([eid], 'all')['steps'][0]['state'], outcomes.UNCERTAIN)   # still unreconciled: no call
+        self.assertEqual(len(self.client.calls), 1)
+        attempt = next(e for e in self.s.effects(self.sid) if e.get('parent') == eid)
+        self.s.reconcile(self.sid, attempt['id'], 'not_completed', 'Checked in the app: it never ran')
+        self.assertEqual(self.execute([eid], 'all')['steps'][0]['state'], outcomes.REPORTED)
+        self.assertEqual(len(self.client.calls), 2)
+
     def test_missing_client_fails_without_writing_an_effect(self):
         eid = self.created('c9')
         self.ex.clients = {}

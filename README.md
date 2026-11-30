@@ -146,7 +146,7 @@ agent / script ──► SessionRunner ──► resource adapters (Maritime com
 - **Maritime-hosted agents can't reach the proxy yet.** It listens on 127.0.0.1 only.
 - **Not yet run live:** the proxy against a real Claude Code agent and Maritime, the staged-send cancel, and approved recovery through a real Google MCP server. The checks are listed above and haven't been done.
 - The ledger uses SQLite WAL with synchronous=NORMAL for speed: it survives app crashes, but a power loss can drop the last few writes.
-- A recovery attempt that ended "not started" (for example connection refused) currently blocks further retries for that action until it is handled by hand.
+- A recovery attempt that ended "not started" (for example connection refused), or that was reconciled as not completed, can simply be retried: the next run calls the tool again under a fresh operation key. An attempt whose outcome is still uncertain (for example a timeout) blocks retries for that action until it is reconciled.
 - Unverified: whether a restored sandbox resumes memory or only disk, snapshot limits and rate limits. Snapshots accumulate and may be billed until removed.
 - Reconciling an uncertain action *by hand* uses evidence the user supplies. Probed actions settle from a stored read instead.
 - The server is built for one person on one computer (loopback only, per-run token, one shared SQLite file). The local database is not encrypted; don't capture passwords or payment credentials into session state. Do not expose it on a public network.

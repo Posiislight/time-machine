@@ -84,13 +84,16 @@ class Executor:
 
     def _template(self, sid, effect, step):
         call = step['call']
-        key = hashlib.sha256(f"{effect['id']}:recovery".encode()).hexdigest()   # stable: a plan position shifts between runs
-        earlier = next((e for e in self.sessions.effects(sid)
-                        if e['operation_key'] == key or (e.get('channel') == 'recovery' and e.get('parent') == effect['id'])), None)
-        if earlier:
-            if earlier['status'] == 'completed':
-                return self._finish(sid, effect, step)
+        first = hashlib.sha256(f"{effect['id']}:recovery".encode()).hexdigest()   # stable: a plan position shifts between runs
+        earlier = [e for e in self.sessions.effects(sid)
+                   if e['operation_key'] == first or (e.get('channel') == 'recovery' and e.get('parent') == effect['id'])]
+        retried = [e for e in earlier if e['status'] == 'not_completed']   # known not to have run: free to try again
+        live = [e for e in earlier if e['status'] != 'not_completed']
+        if any(e['status'] == 'completed' for e in live):
+            return self._finish(sid, effect, step)
+        if live:
             return outcomes.UNCERTAIN, 'An earlier attempt at this step has an uncertain outcome; reconcile it first'
+        key = hashlib.sha256(f"{effect['id']}:recovery:{len(retried)}".encode()).hexdigest() if retried else first
         if call['server'] not in self.clients:
             return outcomes.FAILED, f"No connection to {call['server']} is configured"
         tools = self.planner.tools(call['server'])
