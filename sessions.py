@@ -14,6 +14,7 @@ META_COLUMNS = ('category', 'channel', 'server', 'tool', 'server_version', 'args
                 'response', 'confidence', 'pattern_id', 'parent', 'hold_until', 'outcome', 'approval')
 ANNOTATABLE = ('response', 'outcome', 'approval', 'hold_until', 'pattern_id', 'inverse')
 UNRESOLVED = ('pending', 'unknown', 'held')
+UNRESOLVED_OR_WAITING = ('pending', 'unknown', 'held', 'awaiting_approval')
 
 
 def encoded(value):
@@ -37,6 +38,7 @@ class Sessions:
                     db.execute(f'ALTER TABLE session_effects ADD COLUMN {column} TEXT')
                 except Exception:
                     pass
+            db.execute('CREATE INDEX IF NOT EXISTS session_effects_lineage_hash ON session_effects(lineage, args_hash)')
 
     def _row(self, db, session):
         row = db.execute('SELECT * FROM sessions WHERE id=?', (session,)).fetchone()
@@ -93,6 +95,39 @@ class Sessions:
         """Lineage effects in insertion order, without events or verifications (fast path for the Gate)."""
         with self.store.db() as db:
             return self._effects(db, self._row(db, sid)['lineage'])
+
+    def get_effect(self, sid, eid):
+        """One lineage effect by id, decoded like effects(), or None."""
+        with self.store.db() as db:
+            row = self._row(db, sid)
+            found = db.execute('SELECT rowid AS seq, * FROM session_effects WHERE id=? AND lineage=?', (eid, row['lineage'])).fetchone()
+            return self._decoded(found, JSON_COLUMNS) if found else None
+
+    def policy_effects(self, sid, args_hash, server, tool, resources=()):
+        """Only the lineage effects that can change a policy or gate decision, in insertion order."""
+        with self.store.db() as db:
+            row = self._row(db, sid)
+            marks = ','.join('?' * len(UNRESOLVED_OR_WAITING))
+            found = db.execute(
+                f"SELECT rowid AS seq, * FROM session_effects WHERE lineage=? AND (status IN ({marks}) OR args_hash=? "
+                "OR category IN ('send','financial','delete') OR (server=? AND tool=?)) ORDER BY rowid",
+                (row['lineage'], *UNRESOLVED_OR_WAITING, args_hash, server, tool)).fetchall()
+            return [self._decoded(r, JSON_COLUMNS) for r in found]
+
+    def complete(self, sid, eid, evidence, response=None):
+        """Settle a successful call in one transaction: optional response, pending/unknown to completed, one reconciled event."""
+        if not isinstance(evidence, str) or not evidence.strip():
+            raise ValueError('A definite outcome and verification evidence are required')
+        with self.store.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = self._row(db, sid)
+            effect = db.execute('SELECT * FROM session_effects WHERE id=? AND lineage=?', (eid, row['lineage'])).fetchone()
+            if not effect or effect['status'] not in ('unknown', 'pending'):
+                raise ValueError('Only unresolved actions can be reconciled')
+            if response is not None:
+                db.execute('UPDATE session_effects SET response=? WHERE id=?', (encoded(response), eid))
+            db.execute('UPDATE session_effects SET status=? WHERE id=?', ('completed', eid))
+            self._event(db, row, 'reconciled', {'id': eid, 'status': 'completed', 'evidence': evidence})
 
     def checkpoint(self, sid, label):
         cid = uuid.uuid4().hex

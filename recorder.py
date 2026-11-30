@@ -31,7 +31,7 @@ class Recorder:
         return self.sessions.effect(sid, key, kind, status, description, undo, probe, before, depends_on, inverse, meta=meta)
 
     def _effect(self, sid, eid):
-        effect = next((e for e in self.sessions.state(sid)['effects'] if e['id'] == eid), None)
+        effect = self.sessions.get_effect(sid, eid)
         if not effect:
             raise ValueError('Action not found')
         return effect

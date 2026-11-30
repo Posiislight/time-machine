@@ -52,6 +52,31 @@ class GateTests(unittest.TestCase):
     def only(self):
         return self.s.effects(self.sid)[0]
 
+    def test_targeted_policy_view_gives_the_same_decisions_as_the_full_ledger(self):
+        import policy
+        settings = {'max_sends': 2, 'max_deletes': 1, 'spend_cap': 100}
+        gate = Gate(self.s, {}, settings, clock=self.clock.now, sleep=self.clock.sleep)
+        for i in range(30):   # unrelated history that must not matter
+            d = gate.begin(self.sid, action('update', tool='noise', args={'i': i}, resources=[f'n{i}']))
+            gate.settle(self.sid, d['effect'], ok())
+        for a in (action('send', tool='mail', args={'to': 'a'}), action('send', tool='mail', args={'to': 'b'}),
+                  action('delete', tool='rm', args={'p': 1}), action('financial', tool='pay', args={'amount': 60}),
+                  action('update', tool='open', args={'k': 1}, resources=['busy'])):
+            d = gate.begin(self.sid, a)
+            if d['effect'] and d['decision'] != 'require_approval':
+                gate.settle(self.sid, d['effect'], ok()) if d['decision'] == 'allow' else None
+        probes_ = [action('send', tool='mail', args={'to': 'a'}), action('send', tool='mail', args={'to': 'c'}),
+                   action('delete', tool='rm', args={'p': 2}), action('financial', tool='pay', args={'amount': 60}),
+                   action('financial', tool='pay', args={'amount': 10}), action('update', tool='other', resources=['busy']),
+                   action('unknown', tool='mystery'), action('unknown', tool='noise', args={'i': 3}),
+                   action('update', tool='noise', args={'i': 999}, resources=['n1'])]
+        full = self.s.effects(self.sid)
+        for a in probes_:
+            subset = self.s.policy_effects(self.sid, a['args_hash'], a['server'], a['tool'])
+            for approved in (False, True):
+                self.assertEqual(policy.decide(a, subset, settings, approved), policy.decide(a, full, settings, approved), a['tool'])
+        self.assertLess(len(self.s.policy_effects(self.sid, 'none', 'zz', 'zz')), len(full))
+
     def test_read_writes_no_effect(self):
         d = self.gate.begin(self.sid, action('read'))
         self.assertEqual((d['decision'], d['effect']), ('allow', None))

@@ -54,7 +54,7 @@ class Gate:
         sessions.cancel_held('Cancelled: Time Machine restarted during hold')
 
     def effect(self, sid, eid):
-        found = next((e for e in self.sessions.effects(sid) if e['id'] == eid), None)
+        found = self.sessions.get_effect(sid, eid)
         if not found:
             raise ValueError('Action not found')
         return found
@@ -85,8 +85,8 @@ class Gate:
         return seen['values'] if seen else None
 
     def _begin(self, sid, action, probe):
-        effects = self.sessions.effects(sid)
         key = action['args_hash']
+        effects = self.sessions.policy_effects(sid, key, action['server'], action['tool'])
         waiting = [e for e in effects if e.get('args_hash') == key and e['status'] == 'awaiting_approval']
         ticket = next((e for e in waiting if e.get('approval') == 'approved'), None)
         decision = policy.decide(action, effects, self.settings,
@@ -140,6 +140,9 @@ class Gate:
             return
         failed = bool((result or {}).get('isError'))
         response = extract(result)
+        if not effect.get('probe') and not failed:
+            self.sessions.complete(sid, eid, 'Reported by the tool', None if response is None else redact(response))
+            return
         if response is not None:
             self.sessions.annotate(sid, eid, response=redact(response))
         if effect.get('probe'):
