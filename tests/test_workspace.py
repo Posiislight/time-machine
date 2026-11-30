@@ -5,6 +5,7 @@ from unittest.mock import patch
 from core import Store
 from sessions import Sessions
 from workspace import Workspace
+from fakes import FakeProbe
 from test_sandboxes import FakeMaritime, make_client
 
 
@@ -79,6 +80,28 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(live.return_value.batch.call_args_list[-1].args[1], [{'action': 'key', 'text': 'z'}])
         status = {e['id']: e['status'] for e in self.sessions.state(branch)['effects']}
         self.assertEqual(status, {archived: 'undone', sent: 'completed'})
+
+    def test_do_with_probe_and_actions_settles(self):
+        computer = '11111111-2222-3333-4444-555555555555'
+        p = FakeProbe(world={'store:a': 1})
+        ws = Workspace(self.sessions, make_client(self.fake), probes={'store': p})
+        sid = ws.start_task('Edit cart', computer)
+        with patch('workspace.Live') as live:
+            live.return_value.batch.side_effect = lambda c, a: p.world.update({'store:a': 2})
+            eid = ws.do(sid, 'Set a to 2', [{'action': 'key', 'text': 'x'}], probe={'source': 'store', 'target': {}})
+        e = next(x for x in self.sessions.state(sid)['effects'] if x['id'] == eid)
+        self.assertEqual((e['status'], e['before'], e['after']), ('completed', {'store:a': 1}, {'store:a': 2}))
+
+    def test_reconcile_completed_rereads_probe(self):
+        computer = '11111111-2222-3333-4444-555555555555'
+        p = FakeProbe(world={'store:a': 1})
+        ws = Workspace(self.sessions, make_client(self.fake), probes={'store': p})
+        sid = ws.start_task('Edit cart', computer)
+        eid = ws.do(sid, 'Set a to 2', None, probe={'source': 'store', 'target': {}})
+        p.world['store:a'] = 2
+        ws.reconcile(sid, eid, 'completed', 'Checked the store')
+        e = self.sessions.state(sid)['effects'][0]
+        self.assertEqual((e['status'], e['after'], e['changed']), ('completed', {'store:a': 2}, {'store:a': 'state'}))
 
 
 if __name__ == '__main__':

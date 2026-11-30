@@ -9,7 +9,9 @@ import re
 import threading
 import uuid
 
+import probes as probe_registry
 from live import Live
+from recorder import Recorder
 from sandboxes import SandboxAdapter, Sandboxes
 from session_runner import SessionRunner, rewind_and_restore
 
@@ -42,8 +44,10 @@ class Workspace:
     lock = threading.Lock()
     shared = None
 
-    def __init__(self, sessions, client=None):
+    def __init__(self, sessions, client=None, probes=None):
         self.sessions, self.injected = sessions, client
+        self.probes = probe_registry.registry() if probes is None else probes
+        self.recorder = Recorder(sessions, self.probes)
 
     def client(self):
         if self.injected is not None:
@@ -132,17 +136,31 @@ class Workspace:
             raise ValueError('This session has no computer')
         return computer
 
-    def do(self, sid, description, actions, undo=None, kind='change', key=None):
+    def do(self, sid, description, actions, undo=None, kind='change', key=None, probe=None, depends_on=None):
         """Record an outside action (with its undo recipe) BEFORE running it on the computer."""
         computer = self._computer(sid)
         if not isinstance(description, str) or not description.strip() or kind not in KINDS:
             raise ValueError('Describe the action')
         recipe = {'computer': computer, 'actions': undo} if undo else None
         with self.lock:
-            eid = self.sessions.effect(sid, key or uuid.uuid4().hex, kind, 'pending', description.strip(), recipe)
-            if actions:   # no actions: the caller performs it elsewhere, then reconciles
-                Live().batch(computer, actions)   # a failure here leaves the action pending: it may have happened
+            eid = self.recorder.begin(sid, key or uuid.uuid4().hex, kind, description.strip(), probe, depends_on, recipe)
+            if actions:   # no actions: the caller performs it elsewhere, then settles or reconciles
+                self.run_recipe({'computer': computer, 'actions': actions})   # a failure leaves the action pending: it may have happened
+                if probe:
+                    self.recorder.settle(sid, eid)
             return eid
+
+    def settle(self, sid, eid):
+        with self.lock:
+            return self.recorder.settle(sid, eid)
+
+    def reconcile(self, sid, eid, status, evidence):
+        with self.lock:
+            self.recorder.reconcile(sid, eid, status, evidence)
+
+    def run_recipe(self, recipe):
+        for part in segments(recipe['actions']):   # short calls: one long batch can time out mid-way
+            Live().batch(recipe['computer'], part)
 
     def undo_recorded(self, sid):
         """Run the undo recipe of every completed action that has one. Returns what was undone."""
@@ -150,10 +168,8 @@ class Workspace:
         for e in self.sessions.state(sid)['effects']:
             if e['status'] != 'completed' or not e.get('undo'):
                 continue
-            recipe = json.loads(e['undo'])
             try:
-                for part in segments(recipe['actions']):   # short calls: one long batch can time out mid-way
-                    Live().batch(recipe['computer'], part)
+                self.run_recipe(json.loads(e['undo']))
             except Exception as error:
                 self.sessions.record(sid, 'undo_failed', {'id': e['id'], 'error': str(error)})
                 raise

@@ -29,3 +29,6 @@ class FakeProbe(probes.ProbeAdapter):
     def role(self, key, before_value, after_value):
         hits = [p for p in self.roles if key.startswith(p)]
         return self.roles[max(hits, key=len)] if hits else 'state'
+
+    def appended_kind(self):
+        return 'message'

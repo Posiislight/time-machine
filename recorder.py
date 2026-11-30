@@ -1,0 +1,88 @@
+"""Records an outside action's before and after state around the action itself.
+
+begin() reads the before-state and writes the pending effect BEFORE anything is dispatched;
+settle() reads again until the world changed, classifies what changed and closes the effect.
+"""
+import time
+
+import probes
+
+
+class Recorder:
+    def __init__(self, sessions, adapters, sleep=time.sleep):
+        self.sessions, self.adapters, self.sleep = sessions, adapters, sleep
+
+    def _adapter(self, probe):
+        adapter = self.adapters.get(probe['source'])
+        if adapter is None:
+            raise ValueError('No probe adapter for ' + probe['source'])
+        return adapter
+
+    def begin(self, sid, key, kind, description, probe=None, depends_on=None, undo=None):
+        before, inverse = None, None
+        if probe:
+            adapter = self._adapter(probe)
+            before = probes.check_size(adapter.read(probe.get('target')))   # a failed read dispatches nothing
+            if probes.SOURCE_TIER[probe['source']] == 'service':
+                inverse = 'restore'
+        if undo:
+            inverse = 'recipe'
+        return self.sessions.effect(sid, key, kind, 'pending', description, undo, probe, before, depends_on, inverse)
+
+    def _effect(self, sid, eid):
+        effect = next((e for e in self.sessions.state(sid)['effects'] if e['id'] == eid), None)
+        if not effect:
+            raise ValueError('Action not found')
+        return effect
+
+    def settle(self, sid, eid, attempts=3, wait=2.0):
+        effect = self._effect(sid, eid)
+        probe = effect.get('probe')
+        if not probe:
+            raise ValueError('This action has no probe')
+        if effect['status'] not in ('pending', 'unknown'):
+            raise ValueError('Only unresolved actions can be settled')
+        adapter, source = self._adapter(probe), probe['source']
+        before = effect.get('before') or {}
+        after, changed = {}, []
+        for i in range(attempts):
+            if i:
+                self.sleep(wait)
+            try:
+                after = probes.check_size(adapter.read(probe.get('target')))
+            except Exception as error:
+                self.sessions.record(sid, 'settle_failed', {'id': eid, 'error': str(error)})
+                raise
+            changed = probes.changed_keys(before, after)
+            if changed:
+                break
+        if not changed:
+            if effect['status'] == 'pending':
+                self.sessions.mark_unknown(sid, eid, f'No change seen by {source} after {attempts} reads')
+            return self._effect(sid, eid)
+        roles = {k: adapter.role(k, before.get(k), after.get(k)) for k in changed}
+        appended = [k for k in changed if roles[k] == 'append_only']
+        rest = [k for k in changed if roles[k] != 'append_only']
+        if appended and rest and effect['kind'] not in ('message', 'payment'):
+            child = self.sessions.effect(sid, effect['operation_key'] + ':appended', adapter.appended_kind(), 'completed',
+                                         f"{effect['detail']}: {len(appended)} new entries", None, probe,
+                                         {k: before[k] for k in appended if k in before}, [effect['operation_key']], None)
+            self.sessions.observe(sid, child, after, {k: roles[k] for k in appended})
+            changed = rest
+        inverse = None
+        if effect.get('inverse') == 'restore' and adapter.reversibility(before, after) == 'conditional':
+            inverse = 'restore_conditional'
+        self.sessions.observe(sid, eid, after, {k: roles[k] for k in changed}, inverse)
+        self.sessions.reconcile(sid, eid, 'completed', probes.observed(source, changed, before, after))
+        return self._effect(sid, eid)
+
+    def reconcile(self, sid, eid, status, evidence):
+        effect = self._effect(sid, eid)
+        probe = effect.get('probe')
+        if probe and status == 'completed' and effect['status'] in ('pending', 'unknown'):
+            adapter = self._adapter(probe)
+            before = effect.get('before') or {}
+            after = probes.check_size(adapter.read(probe.get('target')))
+            changed = probes.changed_keys(before, after)
+            self.sessions.observe(sid, eid, after, {k: adapter.role(k, before.get(k), after.get(k)) for k in changed})
+        self.sessions.reconcile(sid, eid, status, evidence)

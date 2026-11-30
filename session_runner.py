@@ -3,11 +3,13 @@
 Adapters own device-specific capture/execute implementations. They must declare
 whether their snapshots can be reconstructed; screenshots alone cannot qualify.
 """
+from recorder import Recorder
 
 
 class SessionRunner:
-    def __init__(self, sessions, session, adapters):
+    def __init__(self, sessions, session, adapters, probes=None):
         self.sessions, self.session, self.adapters = sessions, session, adapters
+        self.recorder = Recorder(sessions, probes or {})
 
     def checkpoint(self, label):
         # Call only at a quiescent tool-dispatch boundary. This is not a global VM barrier.
@@ -15,7 +17,7 @@ class SessionRunner:
         self.sessions.update(self.session, captured)
         return self.sessions.checkpoint(self.session, label)
 
-    def act(self, resource, action, *, operation_key=None, effect_kind=None, description=None, label=None):
+    def act(self, resource, action, *, operation_key=None, effect_kind=None, description=None, label=None, probe=None, depends_on=None):
         adapter = self.adapters.get(resource)
         if adapter is None:
             raise ValueError('No adapter for resource')
@@ -24,7 +26,10 @@ class SessionRunner:
             if not operation_key or not description:
                 raise ValueError('External actions require a stable operation key and description')
             # Persist before dispatch. A process crash leaves a pending action that blocks rewind.
-            effect = self.sessions.effect(self.session, operation_key, effect_kind, 'pending', description)
+            if probe:   # reads the before-state first; a failed read dispatches nothing
+                effect = self.recorder.begin(self.session, operation_key, effect_kind, description, probe, depends_on)
+            else:
+                effect = self.sessions.effect(self.session, operation_key, effect_kind, 'pending', description)
         try:
             try:
                 result = adapter.execute(action, operation_key=operation_key)
@@ -35,7 +40,9 @@ class SessionRunner:
                     self.sessions.reconcile(self.session, effect, 'not_completed',
                                             'Provider reported the action did not start: ' + str(error))
                 raise
-            if effect:
+            if effect and probe:
+                self.recorder.settle(self.session, effect)
+            elif effect:
                 # The adapter must verify the remote result, not merely an HTTP acknowledgment.
                 outcome = adapter.verify(result)
                 if outcome.get('status') in ('completed', 'not_completed'):
