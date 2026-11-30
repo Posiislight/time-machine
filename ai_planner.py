@@ -11,6 +11,7 @@ SYSTEM = (
     '{{after.<key>}}, {{response.<path>}}, {{added}}, {{removed}}, or an enum value from that tool\'s schema. '
     'Never write any other literal. If the call cannot be reversed with these tools, reply {"steps": []}.')
 MAX_TOOLS, MAX_DESCRIPTION = 40, 300
+DROPPED_CHECK = " (the model's verification step was unusable and was dropped)"
 
 
 def openrouter(model):
@@ -25,7 +26,7 @@ def openrouter(model):
         try:
             with urllib.request.urlopen(req, timeout=60) as res:
                 return json.load(res)['choices'][0]['message']['content']
-        except (urllib.error.URLError, TimeoutError, KeyError, ValueError) as error:
+        except (urllib.error.URLError, TimeoutError, KeyError, IndexError, ValueError) as error:
             raise RuntimeError(f'Cannot reach OpenRouter: {error}') from None
     return complete
 
@@ -42,13 +43,19 @@ class AiPlanner:
                     {'role': 'user', 'content': json.dumps({'recorded_call': call, 'tools': listing})[:60_000]}]
         try:
             answer = json.loads(self.complete(messages))
-        except ValueError:
-            raise RuntimeError('The model returned unreadable output') from None
-        steps = answer.get('steps') if isinstance(answer, dict) else None
-        if not steps or len(steps) != 1 or not isinstance(steps[0], dict) or steps[0].get('tool') not in tools:
-            return None
-        check = answer.get('check')
-        if check and (not isinstance(check, dict) or check.get('tool') not in tools):
-            check = None
-        return {'tool': steps[0]['tool'], 'args': steps[0].get('args') or {}, 'check': check,
-                'rationale': str(answer.get('rationale') or 'Proposed by an AI model')[:300]}
+            steps = answer.get('steps') if isinstance(answer, dict) else None
+            if not steps or len(steps) != 1 or not isinstance(steps[0], dict):
+                return None
+            tool, args = steps[0].get('tool'), steps[0].get('args') or {}
+            if not isinstance(tool, str) or tool not in tools or not isinstance(args, dict):
+                return None
+            check = answer.get('check')
+            usable = (isinstance(check, dict) and isinstance(check.get('tool'), str) and check.get('tool') in tools
+                      and isinstance(check.get('args'), dict))
+            dropped = bool(check) and not usable
+            rationale = str(answer.get('rationale') or 'Proposed by an AI model')
+        except (ValueError, TypeError, KeyError, IndexError):
+            raise RuntimeError('The model returned unusable output') from None
+        if dropped:
+            rationale = rationale[:300 - len(DROPPED_CHECK)] + DROPPED_CHECK
+        return {'tool': tool, 'args': args, 'check': check if usable else None, 'rationale': rationale[:300]}

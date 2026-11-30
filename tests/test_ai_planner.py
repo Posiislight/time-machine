@@ -61,6 +61,32 @@ class AiTests(unittest.TestCase):
         self.assertIn('[redacted]', seen['text'])
         self.assertIn('Never write any other literal', seen['text'])
 
+    def test_check_without_args_is_dropped_and_planning_still_succeeds(self):
+        ai = AiPlanner(complete=reply({'steps': [{'tool': 'scrap_widget', 'args': {'wid': '{{response.widget.id}}'}}],
+                                       'check': {'tool': 'scrap_widget'}, 'rationale': 'scrap reverses make'}))
+        proposal = ai.propose({}, TOOLS)
+        self.assertIsNone(proposal['check'])
+        self.assertTrue(proposal['rationale'].endswith("(the model's verification step was unusable and was dropped)"))
+        step = self.step(ai)
+        self.assertEqual(step['source'], 'ai')
+
+    def test_check_with_non_dict_args_is_dropped(self):
+        ai = AiPlanner(complete=reply({'steps': [{'tool': 'scrap_widget', 'args': {'wid': '{{response.widget.id}}'}}],
+                                       'check': {'tool': 'scrap_widget', 'args': 'x'}, 'rationale': 'r'}))
+        proposal = ai.propose({}, TOOLS)
+        self.assertIsNone(proposal['check'])
+        self.assertIn('was unusable and was dropped', proposal['rationale'])
+
+    def test_non_dict_step_args_is_none(self):
+        self.assertIsNone(AiPlanner(complete=reply({'steps': [{'tool': 'scrap_widget', 'args': 'x'}]})).propose({}, TOOLS))
+
+    def test_unhashable_tool_name_is_none(self):
+        self.assertIsNone(AiPlanner(complete=reply({'steps': [{'tool': ['scrap_widget'], 'args': {}}]})).propose({}, TOOLS))
+
+    def test_non_string_completion_raises_runtime_error(self):
+        with self.assertRaises(RuntimeError):
+            AiPlanner(complete=lambda messages: 5).propose({}, TOOLS)
+
 
 if __name__ == '__main__':
     unittest.main()
