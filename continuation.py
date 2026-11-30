@@ -1,10 +1,12 @@
 """Agent Continuation Manager: tells the agent what a recovery changed. Agent memory is never claimed restored."""
 import json
+import logging
 import threading
 
 from outcomes import CONFLICT, RESTORED
 
 LIMIT = 10
+log = logging.getLogger(__name__)
 
 
 def _list(items):
@@ -54,14 +56,18 @@ class Continuation:
         }
         self.sessions.record(sid, 'continuation', summary)
         with self.lock:
-            self.pending[sid] = text(summary)
+            self.pending.setdefault(sid, []).append(text(summary))
         return summary
 
     def take(self, sid):
         with self.lock:
-            block = self.pending.pop(sid, None)
+            blocks = self.pending.pop(sid, None)
+        block = '\n\n'.join(blocks) if blocks else None
         if block:
-            self.sessions.record(sid, 'continuation_delivered', {'channel': 'mcp'})
+            try:
+                self.sessions.record(sid, 'continuation_delivered', {'channel': 'mcp'})
+            except Exception:
+                log.exception('Could not record continuation delivery')
         return block
 
     def latest(self, sid):

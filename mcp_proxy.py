@@ -82,7 +82,7 @@ class McpProxy:
 
     def call(self, sid, name, args, meta):
         with self.sessions.store.reuse():
-            return self._call(sid, name, args, meta)
+            return self._deliver(sid, self._call(sid, name, args, meta))
 
     def _call(self, sid, name, args, meta):
         found = self._load_tools().get(name)
@@ -104,11 +104,11 @@ class McpProxy:
         d = self.gate.begin(sid, action, probe)
         eid = d.get('effect')
         if d['decision'] == 'refuse':
-            return self._deliver(sid, tool_error(d['reason']))
+            return tool_error(d['reason'])
         if d['decision'] == 'require_approval':
-            return self._deliver(sid, tool_error(f"Waiting for approval: {d['reason']} Retry the same call after approval."))
+            return tool_error(f"Waiting for approval: {d['reason']} Retry the same call after approval.")
         if d['decision'] == 'stage' and not self.gate.wait_for_release(sid, eid, d['until']):
-            return self._deliver(sid, tool_error('Cancelled before release'))
+            return tool_error('Cancelled before release')
         try:
             result = self.upstreams[server].call_tool(tool, args)
         except TimeoutError:
@@ -128,7 +128,7 @@ class McpProxy:
             seen = entry['reads'](args, result)
             if seen:
                 self.observed.put(server, seen[0], seen[1], server, 'reported')
-        return self._deliver(sid, result)
+        return result
 
     def _record(self, sid, eid, tool, **outcome):
         """Settle and checkpoint after forwarding; a failure is logged and never changes what the agent gets."""
@@ -143,7 +143,11 @@ class McpProxy:
             return False
 
     def _deliver(self, sid, result):
-        block = self.continuation.take(sid) if self.continuation else None
+        try:
+            block = self.continuation.take(sid) if self.continuation else None
+        except Exception:
+            log.exception('Could not deliver the continuation block')
+            return result
         if block:
             result = {**result, 'content': [{'type': 'text', 'text': block}] + list(result.get('content') or [])}
         return result
