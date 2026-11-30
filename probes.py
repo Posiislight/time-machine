@@ -1,0 +1,59 @@
+"""Before/after probes: read an outside system's state so effects can be checked and undone."""
+import json
+
+SOURCE_TIER = {'gmail': 'service', 'calendar': 'service', 'sheets': 'service', 'store': 'service', 'page': 'page'}
+SOURCE_LABEL = {'gmail': 'Google Gmail', 'calendar': 'Google Calendar', 'sheets': 'Google Sheets', 'store': 'Northwind Supply', 'page': 'the page'}
+MAX_KEYS = 200
+MAX_BYTES = 256_000
+
+
+def check_size(snapshot):
+    if len(snapshot) > MAX_KEYS:
+        raise ValueError(f'probe snapshot has {len(snapshot)} keys; limit is {MAX_KEYS} keys')
+    if len(json.dumps(snapshot).encode('utf-8')) > MAX_BYTES:
+        raise ValueError(f'probe snapshot exceeds the 256 KB limit ({MAX_BYTES} bytes)')
+    return snapshot
+
+
+def changed_keys(before, after):
+    return sorted(k for k in set(before) | set(after) if k not in before or k not in after or before[k] != after[k])
+
+
+def evidence(source, detail):
+    ok = sum(1 for d in detail if d['ok'])
+    if SOURCE_TIER.get(source) == 'page':
+        return f'Shown on the page: {ok} of {len(detail)} values match'
+    return f'Confirmed by {SOURCE_LABEL.get(source, source)}: {ok} of {len(detail)} values match'
+
+
+def observed(source, changed, before, after):
+    shown = [f'{k} {before.get(k)} → {after.get(k)}' for k in changed[:3]]
+    more = f' and {len(changed) - 3} more' if len(changed) > 3 else ''
+    prefix = 'Shown on the page' if SOURCE_TIER.get(source) == 'page' else f'Confirmed by {SOURCE_LABEL.get(source, source)}'
+    return f'{prefix}: {", ".join(shown)}{more}'
+
+
+class ProbeAdapter:
+    source = ''
+
+    def read(self, target):
+        raise NotImplementedError
+
+    def restore(self, target, before, current):
+        return None
+
+    def reversibility(self, before, after):
+        return 'reversible'
+
+    def role(self, key, before_value, after_value):
+        return 'state'
+
+    def appended_kind(self):
+        return 'external'
+
+    def matches(self, before, actual, keys):
+        return [{'key': k, 'expected': before.get(k), 'actual': actual.get(k), 'ok': before.get(k) == actual.get(k)} for k in keys]
+
+
+def registry():
+    return {}
