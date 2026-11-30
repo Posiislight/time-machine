@@ -48,6 +48,14 @@ class PatternTests(unittest.TestCase):
         self.assertEqual(other.lookup('crm', 'create_contact', '1')['args'], TEMPLATE['args'])
         self.assertNotIn('c9', str(items))
 
+    def test_import_rejects_a_malformed_check(self):
+        item = {'server': 'crm', 'tool': 'create_contact', 'inverse': {'tool': 'delete_contact', 'args': {'contact_id': '{{response.id}}'}}}
+        for bad in ({'tool': 'x'}, {'tool': 1, 'args': {}}, {'tool': 'x', 'args': 'y'}, 'get_contact', ['x']):
+            with self.assertRaisesRegex(ValueError, 'Pattern rejected', msg=repr(bad)):
+                self.p.import_([{**item, 'check': bad}])
+        self.assertIsNone(self.p.lookup('crm', 'create_contact', None))
+        self.assertEqual(self.p.import_([{**item, 'check': {'tool': 'get_contact', 'args': {}}}]), 1)
+
     def test_executor_saves_an_approved_inferred_step(self):
         s = Sessions(self.store)
         sid = s.create('P', {'agent': {'recovery': 'logical', 'state': {}}})

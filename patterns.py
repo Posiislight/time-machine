@@ -15,6 +15,9 @@ class Patterns:
 
     def save(self, server, tool, server_version, category, template, source='approved', confirmed=False, schema=None, check_schema=None):
         check = template.get('check')
+        if check is not None and not (isinstance(check, dict) and isinstance(check.get('tool'), str)
+                                      and isinstance(check.get('args'), dict)):
+            raise ValueError('Pattern rejected: a check needs a tool name and an args object')
         problems = templates.validate(template['args'], schema)
         if check:
             problems += templates.validate(check['args'], check_schema)
