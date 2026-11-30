@@ -1,4 +1,5 @@
 """A small MCP client over streamable HTTP (JSON or SSE replies). Execution plane."""
+import http.client
 import itertools
 import json
 import urllib.error
@@ -22,6 +23,8 @@ def default_request(method, url, body, headers, timeout):
         if isinstance(e.reason, (TimeoutError, ConnectionRefusedError)):
             raise e.reason from None
         raise OSError(str(e.reason)) from None
+    except http.client.HTTPException as e:   # IncompleteRead, BadStatusLine...: a broken reply is a transport error
+        raise OSError(str(e) or type(e).__name__) from None
 
 
 def parse_sse(raw, want):

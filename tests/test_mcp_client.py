@@ -1,3 +1,4 @@
+import http.client
 import socket
 import unittest
 import urllib.error
@@ -70,6 +71,12 @@ class McpClientTests(unittest.TestCase):
     def test_name_resolution_failure_is_oserror(self):
         with mock.patch('urllib.request.urlopen',
                         side_effect=urllib.error.URLError('name resolution failed')):
+            with self.assertRaises(OSError) as ctx:
+                McpClient('http://nowhere.invalid/mcp').initialize()
+        self.assertNotIsInstance(ctx.exception, (ConnectionRefusedError, TimeoutError))
+
+    def test_broken_http_response_is_oserror(self):
+        with mock.patch('urllib.request.urlopen', side_effect=http.client.IncompleteRead(b'')):
             with self.assertRaises(OSError) as ctx:
                 McpClient('http://nowhere.invalid/mcp').initialize()
         self.assertNotIsInstance(ctx.exception, (ConnectionRefusedError, TimeoutError))
