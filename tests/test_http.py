@@ -1,5 +1,7 @@
 import http.client
 import json
+import os
+from pathlib import Path
 import tempfile
 import threading
 import unittest
@@ -7,6 +9,7 @@ from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 import server
 from core import Store
+from fakes import FakeProbe
 
 class HTTPTests(unittest.TestCase):
     def setUp(self):
@@ -28,6 +31,15 @@ class HTTPTests(unittest.TestCase):
         server.Handler(connection,('127.0.0.1',12345),None)
         head,body=bytes(connection.output).split(b'\r\n\r\n',1)
         return int(head.split()[1]),json.loads(body)
+    def probed_effect(self):
+        p=FakeProbe(world={'store:a':1});self.world=p.world
+        pa=patch('probes.registry',return_value={'store':p});pa.start();self.addCleanup(pa.stop)
+        sid=self.request('/api/session/task',{'title':'Edit','computer':'11111111-2222-3333-4444-555555555555'})[1]['id']
+        status,_=self.request('/api/session/do',{'session':sid,'description':'Set a to 2','actions':None,'probe':{'source':'store','target':{}}})
+        self.assertEqual(status,200);p.world['store:a']=2
+        eid=self.request('/api/session?id='+sid)[1]['effects'][0]['id']
+        self.assertEqual(self.request('/api/session/settle',{'session':sid,'effect':eid})[0],200)
+        return sid
     def test_full_sample_branch_repair_diff_and_persistence(self):
         status,result=self.request('/api/sample',{});self.assertEqual(status,200)
         original=result['id'];_,state=self.request('/api/state?run='+original)
@@ -55,6 +67,24 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(status,200)
         _,recovered=self.request('/api/session?id='+branch['id'])
         self.assertEqual(len(recovered['effects']),2)
+
+    def test_session_state_includes_class_tier_and_dependencies(self):
+        sid=self.probed_effect()
+        _,body=self.request('/api/session?id='+sid)
+        self.assertEqual((body['effects'][0]['class'],body['effects'][0]['tier']),('reversible','service'))
+        self.assertIn('dependencies',body)
+    def test_undo_preview_and_run_round_trip(self):
+        sid=self.probed_effect();eid=self.request('/api/session?id='+sid)[1]['effects'][0]['id']
+        status,plan=self.request('/api/session/undo/preview',{'session':sid,'effect':eid});self.assertEqual(status,200)
+        status,result=self.request('/api/session/undo',{'session':sid,'effect':eid,'receipt':plan['receipt'],'acknowledge':True})
+        self.assertEqual(status,200);self.assertEqual(len(result['undone']),1)
+    def test_settings_keep_unknown_env_lines(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(server,'BASE',Path(d)), patch.dict('os.environ',{},clear=True):
+            (Path(d)/'.env').write_text('# note\nTM_COMPUTER=x\nOPENROUTER_MODEL=old\n',encoding='utf-8')
+            status,_=self.request('/api/settings',{'OPENROUTER_MODEL':'new','STORE_URL':'http://s'})
+            text=(Path(d)/'.env').read_text(encoding='utf-8')
+        self.assertEqual(status,200);self.assertIn('# note\nTM_COMPUTER=x\n',text)
+        self.assertIn('OPENROUTER_MODEL=new',text);self.assertNotIn('OPENROUTER_MODEL=old',text);self.assertIn('STORE_URL=http://s',text)
 
     def test_unauthorized_and_invalid_mutations_are_rejected(self):
         self.assertEqual(self.request('/api/sample',{},token=False)[0],403)

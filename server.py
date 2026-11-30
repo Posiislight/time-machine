@@ -9,6 +9,7 @@ from maritime import Maritime
 from sessions import Sessions
 from live import Live
 from workspace import Workspace
+import undo as undo_rules
 BASE=Path(__file__).resolve().parent
 if (BASE/'.env').exists():
     for line in (BASE/'.env').read_text(encoding='utf-8-sig').splitlines():
@@ -46,7 +47,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200,{'runs':store.list_runs(),'token':token,'configured':bool(os.environ.get('OPENROUTER_API_KEY')),'maritimeConfigured':bool(os.environ.get('MARITIME_API_KEY')),'model':os.environ.get('OPENROUTER_MODEL','z-ai/glm-5.3-flash'),'checkpoints':store.checkpoints(r) if r else [],'files':store.files(r) if r else [],'messages':store.messages(r) if r else [],'error':errors.get(r),'active':r in active})
             if u.path=='/api/diff': return self.send(200,{'changes':compare(store,q['run'][0],q['checkpoint'][0])})
             if u.path=='/api/sessions': return self.send(200,{'sessions':Sessions(store).list()})
-            if u.path=='/api/session': return self.send(200,Sessions(store).state(q['id'][0]))
+            if u.path=='/api/session':
+                state=Sessions(store).state(q['id'][0])
+                state['effects']=[{**e,'class':undo_rules.classify(e),'tier':undo_rules.tier_of(e)} for e in state['effects']]
+                state['dependencies']=[list(p) for p in undo_rules.edges(state['effects'])]
+                return self.send(200,state)
             if u.path=='/api/rewind-preview': return self.send(200,Sessions(store).preview(q['session'][0],q['checkpoint'][0]))
             if u.path=='/api/file':return self.send(200,{'content':store.read(q['run'][0],q['path'][0])})
             name={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/classic':'classic.html','/classic.js':'classic.js','/classic.css':'classic.css'}.get(u.path)
@@ -62,13 +67,15 @@ class Handler(BaseHTTPRequestHandler):
             b=json.loads(self.rfile.read(size)); path=urlparse(self.path).path
             if not isinstance(b,dict): raise ValueError('Expected a JSON object')
             if path=='/api/settings':
-                allowed_keys=('MARITIME_API_KEY','OPENROUTER_API_KEY','OPENROUTER_MODEL')
+                allowed_keys=('MARITIME_API_KEY','OPENROUTER_API_KEY','OPENROUTER_MODEL','GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REFRESH_TOKEN','STORE_URL','STORE_ADMIN_TOKEN')
                 for key in allowed_keys:
                     value=b.get(key,'')
                     if not isinstance(value,str) or '\n' in value or '\r' in value:raise ValueError('Invalid setting')
                 for key in allowed_keys:
                     if b.get(key,'').strip():os.environ[key]=b[key].strip()
-                (BASE/'.env').write_text('\n'.join(key+'='+os.environ.get(key,'') for key in allowed_keys)+'\n',encoding='utf-8')
+                env=BASE/'.env'
+                kept=[l for l in (env.read_text(encoding='utf-8-sig').splitlines() if env.exists() else []) if l.split('=',1)[0].strip() not in allowed_keys]
+                env.write_text('\n'.join(kept+[key+'='+os.environ.get(key,'') for key in allowed_keys])+'\n',encoding='utf-8')
                 return self.send(200,{'ok':True})
             if path=='/api/live/create': return self.send(200,Live().create(b['user'],b['os']))
             if path=='/api/live/capture': return self.send(200,Live().capture(b['computer']))
@@ -86,11 +93,14 @@ class Handler(BaseHTTPRequestHandler):
                 if path=='/api/session/checkpoint': return self.send(200,{'id':engine.checkpoint(b['session'],b['label'])})
                 if path=='/api/session/update': engine.update(b['session'],b['resources']); return self.send(200,{'ok':True})
                 if path=='/api/session/effect': return self.send(200,{'id':engine.effect(b['session'],b['key'],b['kind'],b['status'],b['detail'])})
-                if path=='/api/session/reconcile': engine.reconcile(b['session'],b['effect'],b['status'],b['evidence']); return self.send(200,{'ok':True})
+                if path=='/api/session/reconcile': workspace.reconcile(b['session'],b['effect'],b['status'],b['evidence']); return self.send(200,{'ok':True})
+                if path=='/api/session/settle': return self.send(200,workspace.settle(b['session'],b['effect']))
+                if path=='/api/session/undo/preview': return self.send(200,workspace.preview_undo(b['session'],b['effect']))
+                if path=='/api/session/undo': return self.send(200,workspace.undo(b['session'],b['effect'],b['receipt'],b.get('acknowledge')))
                 if path=='/api/session/rewind': return self.send(200,workspace.rewind(b['session'],b['checkpoint'],b['receipt'],b.get('acknowledge')))
                 if path=='/api/session/start': return self.send(200,{'id':workspace.start(b['title'])})
                 if path=='/api/session/task': return self.send(200,{'id':workspace.start_task(b['title'],b['computer'])})
-                if path=='/api/session/do': return self.send(200,{'id':workspace.do(b['session'],b['description'],b['actions'],b.get('undo'),b.get('kind','change'),b.get('key'))})
+                if path=='/api/session/do': return self.send(200,{'id':workspace.do(b['session'],b['description'],b['actions'],b.get('undo'),b.get('kind','change'),b.get('key'),b.get('probe'),b.get('depends_on'))})
                 if path=='/api/session/run': return self.send(200,workspace.run(b['session'],b['cmd'],b.get('external')))
                 if path=='/api/session/publish': return self.send(200,{'name':workspace.publish(b['session'],b['name'])})
                 if path=='/api/session/end': workspace.end(b['session']); return self.send(200,{'ok':True})
