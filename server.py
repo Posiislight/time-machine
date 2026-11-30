@@ -10,6 +10,7 @@ from sessions import Sessions
 from live import Live
 from workspace import Workspace
 import undo as undo_rules
+from continuation import Continuation
 import executor as executor_mod, planner as planner_mod
 import ai_planner
 import patterns as patterns_mod
@@ -54,12 +55,13 @@ def runtime():
             sessions=Sessions(store); seen=ObservedStore(store)
             gate=Gate(sessions,adapters,conn['policy'],seen,conn['observed_ttl'])
             pats=patterns_mod.Patterns(store)
-            proxy=mcp_proxy.McpProxy(gate,sessions,agent_side,native,conn['trusted'],seen,pats)
+            cont=Continuation(sessions)
+            proxy=mcp_proxy.McpProxy(gate,sessions,agent_side,native,conn['trusted'],seen,pats,cont)
             undo_engine=undo_rules.Undo(sessions,adapters,Workspace(sessions).run_recipe)
             ai=ai_planner.AiPlanner(model=conn['ai_model']) if os.environ.get('OPENROUTER_API_KEY') else None
             planner=planner_mod.Planner(sessions,adapters,proxy.tool_meta,pats,ai)
-            executor=executor_mod.Executor(sessions,gate,planner,undo_engine,own,native,pats)
-            _runtime={'conn':conn,'sessions':sessions,'gate':gate,'proxy':proxy,'own':own,'adapters':adapters,'native':native,'observed':seen,'undo':undo_engine,'planner':planner,'executor':executor,'patterns':pats}
+            executor=executor_mod.Executor(sessions,gate,planner,undo_engine,own,native,pats,cont)
+            _runtime={'conn':conn,'sessions':sessions,'gate':gate,'proxy':proxy,'own':own,'adapters':adapters,'native':native,'observed':seen,'undo':undo_engine,'planner':planner,'executor':executor,'patterns':pats,'continuation':cont}
         return _runtime
 def reset_runtime():
     global _runtime
@@ -90,6 +92,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200,state)
             if u.path=='/api/rewind-preview': return self.send(200,Sessions(store).preview(q['session'][0],q['checkpoint'][0]))
             if u.path=='/api/file':return self.send(200,{'content':store.read(q['run'][0],q['path'][0])})
+            if u.path=='/api/session/continuation': return self.send(200,{'summary':runtime()['continuation'].latest(q['id'][0])})
             if u.path=='/api/patterns': return self.send(200,{'patterns':runtime()['patterns'].export()})
             if u.path=='/api/patterns/export': return self.send(200,runtime()['patterns'].export())
             if u.path=='/api/connections': return self.send(200,{'connections':connections.public(runtime()['conn'])})

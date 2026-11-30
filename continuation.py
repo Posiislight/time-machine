@@ -1,0 +1,69 @@
+"""Agent Continuation Manager: tells the agent what a recovery changed. Agent memory is never claimed restored."""
+import json
+import threading
+
+from outcomes import CONFLICT, RESTORED
+
+LIMIT = 10
+
+
+def _list(items):
+    items = list(items)
+    more = f' (and {len(items) - LIMIT} more)' if len(items) > LIMIT else ''
+    return '; '.join(items[:LIMIT]) + more
+
+
+def text(summary):
+    parts = [f"Time Machine rewound part of this task ({summary['state']})."]
+    if summary['reversed']:
+        parts.append('Reversed: ' + _list(summary['reversed']) + '.')
+    if summary['irreversible']:
+        parts.append("Kept, can't be undone: " + _list(summary['irreversible']) + '.')
+    if summary['not_reversed']:
+        parts.append('Not reversed: ' + _list(summary['not_reversed']) + '.')
+    if summary['unresolved_conflicts']:
+        parts.append('Changed by someone else since: ' + _list(summary['unresolved_conflicts']) + '.')
+    parts.append('Your own memory of the task was not changed: re-check the current state before you continue.')
+    return ' '.join(parts)
+
+
+class Continuation:
+    def __init__(self, sessions):
+        self.sessions, self.pending, self.lock = sessions, {}, threading.Lock()
+
+    def publish(self, sid, run):
+        effects = {e['id']: e for e in self.sessions.effects(sid)}
+        restored = [s for s in run['steps'] if s['state'] in RESTORED]
+        values = {}
+        for s in restored:
+            e = effects.get(s['effect']) or {}
+            for k in sorted(e.get('changed') or {}):
+                if len(values) < 20:
+                    values[k] = (e.get('before') or {}).get(k)
+        summary = {
+            'reversed': [s['detail'] for s in restored],
+            'removed_resources': sorted({r for s in restored for r in (effects.get(s['effect']) or {}).get('resources') or []
+                                         if (effects.get(s['effect']) or {}).get('category') == 'create'}),
+            'restored_values': values,
+            'irreversible': [k['detail'] for k in run['kept']],
+            'not_reversed': [s['detail'] for s in run['steps'] if s['state'] not in RESTORED and s['state'] != CONFLICT],
+            'unresolved_conflicts': [s['detail'] for s in run['steps'] if s['state'] == CONFLICT],
+            'remaining_obligations': [f"Redo or reconsider: {s['detail']}" for s in restored],
+            'memory_restored': False,
+            'state': run['state'],
+        }
+        self.sessions.record(sid, 'continuation', summary)
+        with self.lock:
+            self.pending[sid] = text(summary)
+        return summary
+
+    def take(self, sid):
+        with self.lock:
+            block = self.pending.pop(sid, None)
+        if block:
+            self.sessions.record(sid, 'continuation_delivered', {'channel': 'mcp'})
+        return block
+
+    def latest(self, sid):
+        events = [e for e in self.sessions.state(sid)['events'] if e['kind'] == 'continuation']
+        return json.loads(events[-1]['detail']) if events else None
