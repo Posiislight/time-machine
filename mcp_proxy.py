@@ -1,11 +1,16 @@
 """Time Machine's MCP endpoint: every tool call goes through the Gate on its way to the real server. Execution plane."""
 import json
+import logging
 import threading
 import uuid
 
 import actions
 import classifier
 from mcp_client import McpError
+
+
+log = logging.getLogger(__name__)
+NOT_RECORDED = "Time Machine could not record this call's outcome; it stays marked uncertain."
 
 
 def tool_error(message):
@@ -92,10 +97,10 @@ class McpProxy:
             pattern = self.patterns.lookup(server, tool, version) if self.patterns else None
             found_class = classifier.classify(server, tool, args, tmeta, self.native, pattern, self.trusted)
             probe = entry['probe'](args) if entry.get('probe') else None
+            action = {**actions.normalize('mcp', server, tool, args, session=sid, idempotency_key=meta.get('tm_key')),
+                      **found_class, 'server_version': version}
         except Exception as error:
             return tool_error(f'Time Machine could not classify this call: {error}')
-        action = {**actions.normalize('mcp', server, tool, args, session=sid, idempotency_key=meta.get('tm_key')),
-                  **found_class, 'server_version': version}
         d = self.gate.begin(sid, action, probe)
         eid = d.get('effect')
         if d['decision'] == 'refuse':
@@ -107,25 +112,35 @@ class McpProxy:
         try:
             result = self.upstreams[server].call_tool(tool, args)
         except TimeoutError:
-            if eid:
-                self.gate.settle(sid, eid, error='timeout')
+            self._record(sid, eid, tool, error='timeout')
             return tool_error('The call timed out; Time Machine marked its outcome uncertain')
         except ConnectionRefusedError:
-            if eid:
-                self.gate.settle(sid, eid, error='not_started')
+            self._record(sid, eid, tool, error='not_started')
             return tool_error('The upstream server refused the connection; nothing ran')
         except (McpError, OSError) as error:
-            if eid:
-                self.gate.settle(sid, eid, error=str(error))
+            self._record(sid, eid, tool, error=str(error))
             return tool_error(f'Upstream error: {error}')
         if eid:
-            self.gate.settle(sid, eid, result)
-            self.sessions.checkpoint(sid, 'After ' + tool)
+            if not self._record(sid, eid, tool, result=result):
+                note = {'type': 'text', 'text': NOT_RECORDED}
+                result = {**result, 'content': [note] + list(result.get('content') or [])}
         elif self.observed and entry.get('reads'):
             seen = entry['reads'](args, result)
             if seen:
                 self.observed.put(server, seen[0], seen[1], server, 'reported')
         return self._deliver(sid, result)
+
+    def _record(self, sid, eid, tool, **outcome):
+        """Settle and checkpoint after forwarding; a failure is logged and never changes what the agent gets."""
+        if not eid:
+            return True
+        try:
+            self.gate.settle(sid, eid, **outcome)
+            self.sessions.checkpoint(sid, 'After ' + tool)
+            return True
+        except Exception:
+            log.exception('Could not record the outcome of %s', tool)
+            return False
 
     def _deliver(self, sid, result):
         block = self.continuation.take(sid) if self.continuation else None

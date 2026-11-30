@@ -91,7 +91,8 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(self.s.effects(self.sid), [])
 
     def test_refused_call_never_reaches_upstream(self):
-        with mock.patch.object(self.s, 'effect', side_effect=sqlite3.OperationalError('locked')):
+        with mock.patch.object(self.s, 'effect', side_effect=sqlite3.OperationalError('locked')), \
+                self.assertLogs('gate', level='ERROR'):
             result = self.call('write_note', {'id': 'n1'})
         self.assertTrue(result['isError'])
         self.assertIn('unavailable', result['content'][0]['text'])
@@ -130,6 +131,38 @@ class ProxyTests(unittest.TestCase):
 
     def test_unknown_tool_is_an_error_result(self):
         self.assertTrue(self.call('nope')['isError'])
+
+    def test_recording_failure_still_returns_the_upstream_result(self):
+        with mock.patch.object(self.gate, 'settle', side_effect=sqlite3.OperationalError('locked')), \
+                self.assertLogs('mcp_proxy', level='ERROR'):
+            result = self.call('write_note', {'id': 'n1'})
+        self.assertFalse(result['isError'])
+        self.assertIn('could not record', result['content'][0]['text'])
+        self.assertEqual(result['content'][1]['text'], '{"id": "n1"}')
+        self.assertEqual(len(self.fake.calls), 1)
+        self.assertEqual(self.s.effects(self.sid)[0]['status'], 'pending')
+
+    def test_upstream_error_still_returns_its_error_when_recording_fails(self):
+        with mock.patch.object(self.proxy.upstreams['notes'], 'call_tool', side_effect=ConnectionRefusedError()), \
+                mock.patch.object(self.gate, 'settle', side_effect=sqlite3.OperationalError('locked')), \
+                self.assertLogs('mcp_proxy', level='ERROR'):
+            result = self.call('write_note', {'id': 'n2'})
+        self.assertTrue(result['isError'])
+        self.assertIn('nothing ran', result['content'][0]['text'])
+
+    def test_failed_upstream_call_is_settled_and_checkpointed(self):
+        with mock.patch.object(self.proxy.upstreams['notes'], 'call_tool', side_effect=ConnectionRefusedError()):
+            result = self.call('write_note', {'id': 'n3'})
+        self.assertTrue(result['isError'])
+        self.assertEqual(self.s.effects(self.sid)[0]['status'], 'not_completed')
+        self.assertEqual(self.s.state(self.sid)['checkpoints'][-1]['label'], 'After write_note')
+
+    def test_normalize_failure_is_an_error_result_not_forwarded(self):
+        with mock.patch('actions.normalize', side_effect=ValueError('bad args')):
+            result = self.call('write_note', {'id': 'n1'})
+        self.assertTrue(result['isError'])
+        self.assertIn('could not classify', result['content'][0]['text'])
+        self.assertEqual(self.fake.calls, [])
 
     def test_classification_failure_is_an_error_result_not_forwarded(self):
         def boom(args):

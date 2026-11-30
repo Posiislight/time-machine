@@ -38,7 +38,6 @@ class Sessions:
                     db.execute(f'ALTER TABLE session_effects ADD COLUMN {column} TEXT')
                 except Exception:
                     pass
-            db.execute('CREATE INDEX IF NOT EXISTS session_effects_lineage_hash ON session_effects(lineage, args_hash)')
 
     def _row(self, db, session):
         row = db.execute('SELECT * FROM sessions WHERE id=?', (session,)).fetchone()
@@ -103,16 +102,22 @@ class Sessions:
             found = db.execute('SELECT rowid AS seq, * FROM session_effects WHERE id=? AND lineage=?', (eid, row['lineage'])).fetchone()
             return self._decoded(found, JSON_COLUMNS) if found else None
 
-    def policy_effects(self, sid, args_hash, server, tool, resources=()):
-        """Only the lineage effects that can change a policy or gate decision, in insertion order."""
+    def policy_effects(self, sid, args_hash, server, tool):
+        """The lineage effects that can change a policy or gate decision, in insertion order.
+
+        Plus one row of the same server and tool, if any: policy only asks whether one exists.
+        """
         with self.store.db() as db:
             row = self._row(db, sid)
             marks = ','.join('?' * len(UNRESOLVED_OR_WAITING))
             found = db.execute(
                 f"SELECT rowid AS seq, * FROM session_effects WHERE lineage=? AND (status IN ({marks}) OR args_hash=? "
-                "OR category IN ('send','financial','delete') OR (server=? AND tool=?)) ORDER BY rowid",
-                (row['lineage'], *UNRESOLVED_OR_WAITING, args_hash, server, tool)).fetchall()
-            return [self._decoded(r, JSON_COLUMNS) for r in found]
+                "OR category IN ('send','financial','delete')) ORDER BY rowid",
+                (row['lineage'], *UNRESOLVED_OR_WAITING, args_hash)).fetchall()
+            same = db.execute('SELECT rowid AS seq, * FROM session_effects WHERE lineage=? AND server=? AND tool=? ORDER BY rowid LIMIT 1',
+                              (row['lineage'], server, tool)).fetchone()
+            rows = list(found) + ([same] if same and same['id'] not in {r['id'] for r in found} else [])
+            return [self._decoded(r, JSON_COLUMNS) for r in sorted(rows, key=lambda r: r['seq'])]
 
     def complete(self, sid, eid, evidence, response=None):
         """Settle a successful call in one transaction: optional response, pending/unknown to completed, one reconciled event."""
