@@ -40,6 +40,20 @@ class HTTPTests(unittest.TestCase):
         eid=self.request('/api/session?id='+sid)[1]['effects'][0]['id']
         self.assertEqual(self.request('/api/session/settle',{'session':sid,'effect':eid})[0],200)
         return sid
+    def test_mcp_route_initializes_through_runtime(self):
+        import tempfile as tf
+        from fake_mcp import FakeMcp
+        fake = FakeMcp([{'name': 'echo', 'inputSchema': {'type': 'object'}}], {})
+        self.addCleanup(fake.close)
+        conn_dir = tf.TemporaryDirectory(); self.addCleanup(conn_dir.cleanup)
+        path = Path(conn_dir.name) / 'connections.json'
+        path.write_text(json.dumps({'upstreams': {'fake': {'url': fake.url}}}), encoding='utf-8')
+        server.reset_runtime(); self.addCleanup(server.reset_runtime)
+        with patch.object(server, 'CONNECTIONS', path):
+            status, body = self.request('/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}})
+        self.assertEqual(status, 200)
+        self.assertEqual(body['result']['serverInfo']['name'], 'time-machine')
+
     def test_full_sample_branch_repair_diff_and_persistence(self):
         status,result=self.request('/api/sample',{});self.assertEqual(status,200)
         original=result['id'];_,state=self.request('/api/state?run='+original)

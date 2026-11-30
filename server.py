@@ -10,12 +10,15 @@ from sessions import Sessions
 from live import Live
 from workspace import Workspace
 import undo as undo_rules
+import connections, mcp_client, mcp_proxy, native_maritime, probes
+from gate import Gate
+from observed import ObservedStore
 BASE=Path(__file__).resolve().parent
 if (BASE/'.env').exists():
     for line in (BASE/'.env').read_text(encoding='utf-8-sig').splitlines():
         if '=' in line and not line.lstrip().startswith('#'):
             k,v=line.split('=',1);os.environ.setdefault(k.strip(),v.strip().strip('"').strip("'"))
-store=Store(Path(os.environ.get('TIME_MACHINE_DATA') or BASE/'data')); token=secrets.token_urlsafe(32); active=set(); errors={}; guard=threading.Lock()
+store=Store(Path(os.environ.get('TIME_MACHINE_DATA') or BASE/'data')); token=os.environ.get('TIME_MACHINE_TOKEN','').strip() or secrets.token_urlsafe(32); active=set(); errors={}; guard=threading.Lock()
 for old in store.list_runs():
     if old['status']=='running': store.status(old['id'],'interrupted')
 def sample():
@@ -31,15 +34,39 @@ def background(r):
     except Exception as e: errors[r]=str(e)
     finally:
         with guard: active.discard(r)
+CONNECTIONS=Path(os.environ.get('TIME_MACHINE_CONNECTIONS') or BASE/'connections.json')
+_runtime=None; _runtime_lock=threading.Lock()
+def runtime():
+    """Execution plane and recovery, built once on first use from connections.json."""
+    global _runtime
+    with _runtime_lock:
+        if _runtime is None:
+            conn=connections.load(CONNECTIONS)
+            def clients(): return {n:mcp_client.McpClient(u['url'],u.get('headers')) for n,u in conn['upstreams'].items()}
+            agent_side,own=clients(),clients()   # Time Machine's own sessions are never the agent's
+            adapters=probes.registry(); native={}
+            if 'maritime' in own:
+                adapters['maritime_file']=native_maritime.FileProbe(own['maritime']); native.update(native_maritime.table('maritime'))
+            sessions=Sessions(store); seen=ObservedStore(store)
+            gate=Gate(sessions,adapters,conn['policy'],seen,conn['observed_ttl'])
+            proxy=mcp_proxy.McpProxy(gate,sessions,agent_side,native,conn['trusted'],seen)
+            _runtime={'conn':conn,'sessions':sessions,'gate':gate,'proxy':proxy,'own':own,'adapters':adapters,'native':native,'observed':seen}
+        return _runtime
+def reset_runtime():
+    global _runtime
+    with _runtime_lock: _runtime=None
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
-    def send(self,status,value,kind='application/json'):
+    def send(self,status,value,kind='application/json',headers=None):
         data=json.dumps(value).encode() if kind=='application/json' else value
-        self.send_response(status);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(data)
+        self.send_response(status);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff')
+        for k,v in (headers or {}).items(): self.send_header(k,v)
+        self.end_headers();self.wfile.write(data)
     def allowed(self):
         return self.headers.get('Host') in ('127.0.0.1:8765','localhost:8765')
     def do_GET(self):
         if not self.allowed(): return self.send(403,{'error':'Local requests only'})
+        if urlparse(self.path).path=='/mcp': return self.send(405,{'error':'Use POST for MCP'})
         u=urlparse(self.path);q=parse_qs(u.query)
         try:
             if u.path=='/api/state':
@@ -62,6 +89,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed() or self.headers.get('X-Local-Token')!=token:return self.send(403,{'error':'Reload this local dashboard'})
         try:
+            if urlparse(self.path).path=='/mcp':
+                size=int(self.headers.get('Content-Length','0'))
+                if size<1 or size>2_100_000: raise ValueError('Invalid request size')
+                status,extra,payload=runtime()['proxy'].handle(self.rfile.read(size),{k.lower():v for k,v in self.headers.items()})
+                return self.send(status,b'' if payload is None else payload,'text/plain' if payload is None else 'application/json',extra)
             size=int(self.headers.get('Content-Length','0'))
             if size<1 or size>2_100_000:raise ValueError('Invalid request size')
             b=json.loads(self.rfile.read(size)); path=urlparse(self.path).path
@@ -126,4 +158,5 @@ class Handler(BaseHTTPRequestHandler):
 if __name__=='__main__':
     print('Time Machine: http://127.0.0.1:8765 — Ctrl+C to stop',flush=True)
     if os.environ.get('NO_BROWSER')!='1':threading.Timer(.8,lambda:webbrowser.open('http://127.0.0.1:8765')).start()
+    print('Cancelled held sends from the last run:',Sessions(store).cancel_held('Cancelled: Time Machine restarted during hold'),flush=True)
     ThreadingHTTPServer(('127.0.0.1',8765),Handler).serve_forever()

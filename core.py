@@ -9,12 +9,30 @@ class Store:
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self.local = threading.local()
         with self.db() as c:
+            c.execute('PRAGMA journal_mode=WAL')
             c.executescript('''CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,title TEXT,status TEXT,parent TEXT,created TEXT,messages TEXT);
 CREATE TABLE IF NOT EXISTS checkpoints(id TEXT PRIMARY KEY,run_id TEXT,label TEXT,created TEXT);''')
     @contextmanager
-    def db(self):
+    def reuse(self):
+        """Share one connection across db() calls on this thread; each db() block still commits or rolls back by itself."""
+        if getattr(self.local,'conn',None) is not None:
+            yield; return
         c=sqlite3.connect(self.root/'state.sqlite3'); c.row_factory=sqlite3.Row
+        c.execute('PRAGMA synchronous=NORMAL')
+        self.local.conn=c
+        try: yield
+        finally:
+            self.local.conn=None; c.close()
+    @contextmanager
+    def db(self):
+        shared=getattr(self.local,'conn',None)
+        if shared is not None:
+            with shared: yield shared
+            return
+        c=sqlite3.connect(self.root/'state.sqlite3'); c.row_factory=sqlite3.Row
+        c.execute('PRAGMA synchronous=NORMAL')
         try:
             with c:
                 yield c

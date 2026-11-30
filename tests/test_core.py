@@ -1,4 +1,4 @@
-import tempfile, unittest
+import sqlite3, tempfile, unittest
 from pathlib import Path
 from core import Store
 
@@ -19,6 +19,20 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.s.read(r,'products.csv'), 'price\n999\n')
         self.assertEqual(self.s.messages(b)[:-1], history)
         self.assertEqual(self.s.messages(b)[-1]['content'], 'Divide by pack size')
+    def test_reuse_shares_one_connection_commits_each_block_and_closes(self):
+        with self.s.db() as c: c.execute('CREATE TABLE IF NOT EXISTS t(x)')
+        with self.s.reuse():
+            with self.s.reuse():
+                with self.s.db() as a: a.execute('INSERT INTO t VALUES (1)')
+            with self.s.db() as b: pass
+            self.assertIs(a, b)
+            with self.assertRaises(RuntimeError):
+                with self.s.db() as c: c.execute('INSERT INTO t VALUES (2)'); raise RuntimeError('boom')
+            with self.s.db() as d: rows=[r[0] for r in d.execute('SELECT x FROM t')]
+            self.assertEqual(rows,[1])
+        with self.assertRaises(sqlite3.ProgrammingError): a.execute('SELECT 1')
+        with self.s.db() as e: self.assertEqual([r[0] for r in e.execute('SELECT x FROM t')],[1])
+        self.assertIsNot(e, a)
     def test_rejects_paths_outside_workspace(self):
         r = self.s.create('Test','Test')
         for path in ['../secret', '/etc/passwd', 'C:\\secret', '..\\secret']:
