@@ -1,0 +1,16 @@
+{
+  "_source": "hand-built from docs (maritime.sh/docs/phones: ui_tree returns elements with text and centers; detail adds bounds and ids). Replace with a captured response when TM_COMPUTER points at an Android computer.",
+  "elements": [
+    {"text": "store.example.com/shop/cart", "center": [540, 140], "class": "android.widget.EditText", "id": "com.android.chrome:id/url_bar", "bounds": [120, 100, 960, 180]},
+    {"text": "Northwind Supply", "center": [540, 300], "class": "android.widget.TextView", "bounds": [40, 270, 1040, 330]},
+    {"text": "Your cart", "center": [540, 380], "class": "android.widget.TextView", "bounds": [40, 350, 1040, 410]},
+    {"text": "Copy paper (box) Qty 10 $42.00", "center": [540, 480], "class": "android.view.View", "role": "row", "bounds": [40, 440, 1040, 520],
+     "children": [
+       {"text": "Copy paper (box)", "center": [200, 480], "class": "android.widget.TextView"},
+       {"text": "10", "center": [700, 480], "class": "android.widget.EditText", "id": "qty-paper"}
+     ]},
+    {"text": "Stapler Qty 1 $12.50", "center": [540, 560], "class": "android.view.View", "role": "row", "bounds": [40, 520, 1040, 600]},
+    {"text": "Express shipping", "center": [300, 680], "class": "android.widget.CheckBox", "checked": true, "bounds": [40, 650, 560, 710]},
+    {"text": "Total $69.50", "center": [540, 780], "class": "android.widget.TextView", "bounds": [40, 750, 1040, 810]}
+  ]
+}

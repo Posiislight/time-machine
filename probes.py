@@ -57,7 +57,8 @@ class ProbeAdapter:
 
 
 def registry():
-    adapters = {}
+    from page_probe import PageProbe   # lazy: page_probe imports this module
+    adapters = {'page': PageProbe()}
     url, token = os.environ.get('STORE_URL', '').strip(), os.environ.get('STORE_ADMIN_TOKEN', '').strip()
     if url and token:
         from store_probe import StoreProbe   # lazy: store_probe imports this module

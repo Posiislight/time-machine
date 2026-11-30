@@ -219,7 +219,7 @@ class RegistryTests(unittest.TestCase):
         with mock.patch.dict('os.environ', env), mock.patch('urllib.request.urlopen', side_effect=AssertionError('network')) as urlopen:
             reg = probes.registry()
         urlopen.assert_not_called()
-        self.assertEqual(set(reg), {'gmail', 'calendar', 'sheets'})
+        self.assertEqual(set(reg), {'gmail', 'calendar', 'sheets', 'page'})
         self.assertEqual({a.auth for a in reg.values() if hasattr(a, 'auth')}, {reg['gmail'].auth})
 
 

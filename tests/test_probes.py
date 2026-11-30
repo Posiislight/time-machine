@@ -46,8 +46,8 @@ class ProbeCoreTests(unittest.TestCase):
         self.assertEqual(p.role('other', 1, 2), 'state')
         self.assertEqual(p.reversibility({}, {}), 'conditional')
 
-    def test_registry_is_empty_for_now(self):
-        self.assertEqual(probes.registry(), {})
+    def test_registry_has_only_page_without_service_settings(self):
+        self.assertEqual(set(probes.registry()), {'page'})
 
 
 if __name__ == '__main__':
