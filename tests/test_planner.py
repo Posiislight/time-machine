@@ -108,6 +108,107 @@ class PlannerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.planner.plan(self.sid)
 
+    # ---- fix round 1 ----
+    def test_receipt_stable_for_unchanged_session(self):
+        eid = self.mcp_effect('f', 'frobnicate', {})
+        self.assertEqual(self.planner.plan(self.sid, effects=[eid])['receipt'], self.planner.plan(self.sid, effects=[eid])['receipt'])
+
+    def planner_with(self, patterns=None, ai=None):
+        return Planner(self.s, {'store': self.probe}, tools=lambda server: TOOLS if server == 'crm' else {}, patterns=patterns, ai=ai)
+
+    def pattern(self, trusted, **over):
+        found = {'id': 'p1', 'tool': 'delete_contact', 'args': {'contact_id': '{{response.id}}'}, 'check': None,
+                 'server_version': '1', 'confirmed': 0, 'failed': 0, **over}
+
+        class P:
+            def lookup(self, server, tool, version):
+                return found
+
+            def trusted(self, pattern, version):
+                return trusted
+        return P()
+
+    def test_pattern_tier_approval(self):
+        eid = self.mcp_effect('c', 'create_contact', {'name': 'Ada'}, response={'id': 'c9'}, before={'x': 1})
+        step = self.planner_with(self.pattern(False)).plan(self.sid, effects=[eid])['steps'][0]
+        self.assertEqual((step['source'], step['pattern_id'], step['needs_approval']), ('pattern', 'p1', True))
+        step = self.planner_with(self.pattern(True)).plan(self.sid, effects=[eid])['steps'][0]
+        self.assertEqual((step['source'], step['needs_approval']), ('pattern', False))
+
+    def test_blind_rule_applies_even_when_trusted(self):
+        eid = self.mcp_effect('c', 'create_contact', {'name': 'Ada'}, response={'id': 'c9'})
+        step = self.planner_with(self.pattern(True)).plan(self.sid, effects=[eid])['steps'][0]
+        self.assertEqual((step['source'], step['needs_approval']), ('pattern', True))
+
+    def test_ai_tier(self):
+        eid = self.mcp_effect('f', 'frobnicate', {}, response={'id': 'z1'})
+
+        class Ai:
+            def propose(self, effect, tools):
+                return {'tool': 'delete_contact', 'args': {'contact_id': '{{response.id}}'}, 'check': None, 'rationale': 'guess'}
+
+        step = self.planner_with(ai=Ai()).plan(self.sid, effects=[eid])['steps'][0]
+        self.assertEqual((step['source'], step['needs_approval']), ('ai', True))
+
+        class Broken:
+            def propose(self, effect, tools):
+                raise RuntimeError('offline')
+
+        step = self.planner_with(ai=Broken()).plan(self.sid, effects=[eid])['steps'][0]
+        self.assertEqual(step['source'], 'unsupported')
+        self.assertIn('AI planner unavailable', step['note'])
+
+    def test_dependency_growth_via_depends_on(self):
+        a = self.mcp_effect('a', 'frobnicate', {}, resources=['doc:1'])
+        b = self.s.effect(self.sid, 'b', 'external', 'completed', 'B', depends_on=['a'],
+                          meta={'category': 'unknown', 'channel': 'mcp', 'server': 'crm', 'tool': 'frobnicate'})
+        self.assertEqual([e['id'] for e in self.planner.affected(self.sid, effects=[a])], [b, a])
+
+    def test_dependency_growth_via_shared_state_key(self):
+        a = self.recorder.begin(self.sid, 'a', 'change', 'A', probe={'source': 'store', 'target': {}})
+        self.probe.world['store:a'] = 2
+        self.recorder.settle(self.sid, a)
+        b = self.recorder.begin(self.sid, 'b', 'change', 'B', probe={'source': 'store', 'target': {}})
+        self.probe.world['store:a'] = 3
+        self.recorder.settle(self.sid, b)
+        self.assertEqual([e['id'] for e in self.planner.affected(self.sid, effects=[a])], [b, a])
+
+    def test_append_only_probed_effect_is_kept(self):
+        self.probe.roles = {'store:log': 'append_only'}
+        eid = self.recorder.begin(self.sid, 'l', 'change', 'Log', probe={'source': 'store', 'target': {}})
+        self.probe.world['store:log'] = 'entry'
+        self.recorder.settle(self.sid, eid)
+        plan = self.planner.plan(self.sid, effects=[eid])
+        self.assertEqual((plan['steps'], [k['effect'] for k in plan['kept']]), ([], [eid]))
+
+    def test_undone_and_not_completed_are_skipped(self):
+        a = self.mcp_effect('a', 'frobnicate', {})
+        b = self.mcp_effect('b', 'frobnicate', {}, status='pending')
+        self.s.reconcile(self.sid, b, 'not_completed', 'never ran')
+        plan = self.planner.plan(self.sid, effects=[a, b])
+        self.assertEqual([s['effect'] for s in plan['steps']], [a])
+        self.assertFalse(plan['blocked'])
+
+    def test_recovery_channel_effects_are_skipped(self):
+        a = self.mcp_effect('a', 'frobnicate', {}, resources=['doc:1'])
+        r = self.s.effect(self.sid, 'r', 'external', 'completed', 'Inverse',
+                          meta={'category': 'unknown', 'channel': 'recovery', 'server': 'crm', 'tool': 'frobnicate', 'resources': ['doc:1']})
+        plan = self.planner.plan(self.sid, effects=[a, r])
+        self.assertEqual([s['effect'] for s in plan['steps']], [a])
+        self.assertEqual([e['id'] for e in self.planner.affected(self.sid, effects=[a])], [a])
+
+    def test_missing_tool_is_unsupported(self):
+        eid = self.mcp_effect('f', 'frobnicate', {})
+        step = self.planner_with(self.pattern(True, tool='vanish_contact')).plan(self.sid, effects=[eid])['steps'][0]
+        self.assertEqual(step['source'], 'unsupported')
+        self.assertIn('vanish_contact', step['note'])
+
+    def test_too_large_rendered_value_is_unsupported(self):
+        eid = self.mcp_effect('c', 'create_contact', {'name': 'Ada'}, response={'id': TOO_LARGE}, before={'x': 1})
+        step = self.planner_with(self.pattern(True)).plan(self.sid, effects=[eid])['steps'][0]
+        self.assertEqual(step['source'], 'unsupported')
+        self.assertIn('too large', step['note'])
+
 
 if __name__ == '__main__':
     unittest.main()

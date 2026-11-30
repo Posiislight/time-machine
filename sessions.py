@@ -95,6 +95,12 @@ class Sessions:
         with self.store.db() as db:
             return self._effects(db, self._row(db, sid)['lineage'])
 
+    def revision(self, sid):
+        """The lineage's latest event sequence number: a cheap stamp to read before reading data."""
+        with self.store.db() as db:
+            row = self._row(db, sid)
+            return db.execute('SELECT MAX(seq) FROM session_events WHERE lineage=?', (row['lineage'],)).fetchone()[0]
+
     def get_effect(self, sid, eid):
         """One lineage effect by id, decoded like effects(), or None."""
         with self.store.db() as db:

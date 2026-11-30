@@ -18,6 +18,12 @@ class LedgerV2Tests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_revision_tracks_latest_event(self):
+        first = self.s.revision(self.sid)
+        self.s.record(self.sid, 'note', {})
+        self.assertGreater(self.s.revision(self.sid), first)
+        self.assertEqual(self.s.revision(self.sid), self.s.state(self.sid)['events'][-1]['seq'])
+
     def test_meta_roundtrip(self):
         self.s.effect(self.sid, 'k1', 'change', 'pending', 'Wrote a file', meta={
             'category': 'update', 'server': 'maritime', 'tool': 'write_file', 'args_redacted': {'path': '/data/a'},

@@ -8,6 +8,17 @@ from native_maritime import TOO_LARGE
 from outcomes import CONFIRMED, IRREVERSIBLE, REPORTED, UNSUPPORTED
 from sessions import encoded
 
+def _leaves(value):
+    if isinstance(value, dict):
+        for v in value.values():
+            yield from _leaves(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _leaves(v)
+    else:
+        yield value
+
+
 SKIP = ('not_completed', 'undone', 'awaiting_approval')
 KEPT_CATEGORIES = ('send', 'financial', 'machine')
 WHY = {'pattern': 'saved from an earlier approved recovery', 'inferred': 'inferred from the tool list',
@@ -34,7 +45,7 @@ class Planner:
         while grown:
             grown = False
             for e in everything:
-                if e['id'] in members or e['status'] in SKIP:
+                if e['id'] in members or e['status'] in SKIP or e.get('channel') == 'recovery':
                     continue
                 mine = set(e.get('resources') or [])
                 if any(a in members and b == e['id'] for a, b in pairs) or any(
@@ -44,9 +55,10 @@ class Planner:
         return sorted((e for e in everything if e['id'] in members), key=lambda e: -e['seq'])
 
     def plan(self, sid, checkpoint=None, effects=None):
+        revision = self.sessions.revision(sid)   # read first: a later event must not make older data look current
         steps, kept, cancel, reasons = [], [], [], []
         for e in self.affected(sid, checkpoint, effects):
-            if e['status'] in SKIP:
+            if e['status'] in SKIP or e.get('channel') == 'recovery':
                 continue
             if e['status'] == 'held':
                 cancel.append(e['id'])
@@ -58,7 +70,7 @@ class Planner:
                 steps.append(self._step(e, len(steps)))
         plan = {'session': sid, 'checkpoint': checkpoint, 'effects': sorted(effects or []), 'steps': steps, 'kept': kept,
                 'cancel': cancel, 'blocked': bool(reasons), 'reasons': reasons,
-                'revision': self.sessions.state(sid)['events'][-1]['seq']}
+                'revision': revision}
         plan['receipt'] = hashlib.sha256(encoded(plan).encode()).hexdigest()
         return plan
 
@@ -103,6 +115,9 @@ class Planner:
         if not found:
             return unsupported(note or 'No way to reverse this action was found; a person may need to undo it in the app')
         check = found.get('check')
+        for named in (found['tool'], check and check['tool']):
+            if named and named not in tools:
+                return unsupported(f'{source} recovery rejected: the tool {named} is not offered by this server')
         problems = templates.validate(found['args'], (tools.get(found['tool']) or {}).get('inputSchema'))
         if check:
             problems += templates.validate(check['args'], (tools.get(check['tool']) or {}).get('inputSchema'))
@@ -114,6 +129,8 @@ class Planner:
             rendered_check = {'server': e['server'], 'tool': check['tool'], 'args': templates.render(check['args'], ctx)} if check else None
         except ValueError as error:
             return unsupported(f'{source} recovery rejected: {error}')
+        if any(v == TOO_LARGE for v in _leaves([call['args'], rendered_check and rendered_check['args']])):
+            return unsupported('The earlier content was too large to keep')
         trusted = source == 'pattern' and self.patterns.trusted(found, e.get('server_version'))
         blind = not e.get('before') and not rendered_check   # nothing to detect a conflict with
         return {**base, 'source': source, 'call': call, 'check': rendered_check,
