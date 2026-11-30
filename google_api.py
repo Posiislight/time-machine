@@ -56,6 +56,8 @@ class GoogleProbe(probes.ProbeAdapter):
         if body is not None:
             headers['Content-Type'] = 'application/json'
         status, payload = self.request(method, url, body, headers)   # network failure raises OSError
+        if 200 <= status < 300 and isinstance(payload, dict) and 'error' in payload:   # request_json's non-JSON fallback
+            raise ValueError(f'{probes.SOURCE_LABEL[self.source]} returned an unreadable response')
         if not 200 <= status < 300:
             error = payload.get('error') if isinstance(payload, dict) else None
             message = error.get('message') if isinstance(error, dict) else error
@@ -127,14 +129,13 @@ class CalendarProbe(GoogleProbe):
         return probes.check_size(out)
 
     def reversibility(self, before, after):
-        return 'conditional' if any(k not in after for k in before) else 'reversible'   # a re-inserted event gets a new ID
+        return 'conditional' if any(v is not None and k not in after for k, v in before.items()) else 'reversible'   # a re-inserted event gets a new ID
 
     def restore(self, target, before, current):
         base, calls = self._base(target), []
-        for key in sorted(set(before) | set(current)):
-            want, have, event_id = before.get(key), current.get(key), key[len(self.PREFIX):]
-            if want is None and have is not None:
-                calls.append(('DELETE', f'{base}/{quote(event_id, safe="")}', None))
+        for key in sorted(before):   # only the changed keys: anything else in `current` is not ours to touch
+            if before[key] is None and current.get(key) is not None:
+                calls.append(('DELETE', f'{base}/{quote(key[len(self.PREFIX):], safe="")}', None))
         for key in sorted(before):
             want, have, event_id = before[key], current.get(key), key[len(self.PREFIX):]
             if want is not None and have is not None and want != have:

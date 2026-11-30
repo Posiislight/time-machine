@@ -26,11 +26,15 @@ def main():
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).items()}
-            if urllib.parse.urlparse(self.path).path != '/' or not ({'code', 'error'} & set(q)):
+            parsed = urllib.parse.urlparse(self.path)
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items()}
+            if parsed.path != '/' or not ({'code', 'error'} & set(q)):
                 self.send_response(404); self.end_headers(); return
-            ok = q.get('state') == state and 'code' in q
-            result.update(code=q.get('code') if ok else None, error=q.get('error') or (None if ok else 'state mismatch'))
+            if q.get('state') != state:   # not our redirect: refuse it and keep waiting for the real one
+                self.send_response(400); self.send_header('Content-Type', 'text/plain; charset=utf-8'); self.end_headers()
+                self.wfile.write(b'Unexpected request (state mismatch); ignored.'); return
+            ok = 'code' in q
+            result.update(code=q.get('code'), error=None if ok else q.get('error'))
             self.send_response(200); self.send_header('Content-Type', 'text/plain; charset=utf-8'); self.end_headers()
             self.wfile.write(b'Done - you can close this tab and return to the terminal.' if ok else b'Sign-in failed; see the terminal.')
             done.set()
@@ -53,7 +57,11 @@ def main():
         with urllib.request.urlopen(urllib.request.Request(TOKEN_URL, data=form, method='POST'), timeout=15) as r:
             token = json.loads(r.read())
     except urllib.error.HTTPError as e:
-        sys.exit('Google refused the code: ' + str(json.loads(e.read() or b'{}').get('error_description', e.code)))
+        try:
+            reason = json.loads(e.read() or b'{}').get('error_description', e.code)
+        except (ValueError, AttributeError):
+            reason = e.code
+        sys.exit('Google refused the code: ' + str(reason))
     if not token.get('refresh_token'):
         sys.exit('Google returned no refresh token; revoke the app at myaccount.google.com/permissions and run again.')
     print('\nPaste this line into .env (it is not saved anywhere else):\n\nGOOGLE_REFRESH_TOKEN=' + token['refresh_token'])

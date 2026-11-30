@@ -78,6 +78,11 @@ class GmailTests(unittest.TestCase):
         self.assertIn('Insufficient Permission', str(ctx.exception))
         self.assertNotIn('at-1', str(ctx.exception))
 
+    def test_non_json_success_is_an_error_not_data(self):
+        _, probe = make(GmailProbe, ('GET', 'messages?q=', 200, {'error': {'message': 'Google returned a non-JSON response'}}))
+        with self.assertRaises(ValueError):
+            probe.read({'query': 'x'})
+
     def test_gmail_restore_readds_inbox(self):
         fake, probe = make(GmailProbe, ('POST', 'messages/m1/modify', 200, {}))
         done = probe.restore({'query': 'x'}, {'gmail:msg:m1:labels': ['INBOX', 'TM-test']}, {'gmail:msg:m1:labels': ['TM-test']})
@@ -122,6 +127,14 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual(deletes, ['https://www.googleapis.com/calendar/v3/calendars/primary/events/new1'])
         self.assertEqual(len(done['calls']), 1)
 
+    def test_calendar_restore_leaves_unrelated_events_alone(self):
+        fake, probe = make(CalendarProbe, ('DELETE', '/events/new1', 204, {}))
+        other = dict(self.EV, summary='Other')
+        probe.restore({'calendar': 'primary'}, {'calendar:event:new1': None},
+                      {'calendar:event:new1': self.EV, 'calendar:event:other1': other, 'calendar:event:other2': other})
+        writes = [(c[0], c[1]) for c in fake.calls if c[0] != 'POST' or 'oauth2' not in c[1]]
+        self.assertEqual(writes, [('DELETE', 'https://www.googleapis.com/calendar/v3/calendars/primary/events/new1')])
+
     def test_calendar_restore_patches_and_reinserts(self):
         fake, probe = make(CalendarProbe, ('PATCH', '/events/e1', 200, {}), ('POST', '/events', 200, {'id': 'fresh'}))
         day = {'summary': 'Holiday', 'start': '2026-12-25', 'end': '2026-12-26'}
@@ -152,6 +165,7 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual(probe.reversibility({'calendar:event:e1': self.EV}, {}), 'conditional')
         self.assertEqual(probe.reversibility({'calendar:event:e1': self.EV}, {'calendar:event:e1': dict(self.EV, summary='b')}), 'reversible')
         self.assertEqual(probe.reversibility({}, {'calendar:event:e1': self.EV}), 'reversible')
+        self.assertEqual(probe.reversibility({'calendar:event:placed': None}, {}), 'reversible')
 
 
 class SheetsTests(unittest.TestCase):
@@ -202,8 +216,9 @@ class RegistryTests(unittest.TestCase):
 
     def test_registry_builds_google_probes_without_network(self):
         env = dict(self.ENV, GOOGLE_CLIENT_ID='a', GOOGLE_CLIENT_SECRET='b', GOOGLE_REFRESH_TOKEN='c')
-        with mock.patch.dict('os.environ', env), mock.patch.object(google_api, 'request_json', side_effect=AssertionError('network')):
+        with mock.patch.dict('os.environ', env), mock.patch('urllib.request.urlopen', side_effect=AssertionError('network')) as urlopen:
             reg = probes.registry()
+        urlopen.assert_not_called()
         self.assertEqual(set(reg), {'gmail', 'calendar', 'sheets'})
         self.assertEqual({a.auth for a in reg.values() if hasattr(a, 'auth')}, {reg['gmail'].auth})
 
