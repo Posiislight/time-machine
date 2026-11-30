@@ -3,7 +3,7 @@
 python scripts/film.py record NAME      records Maritime's watch page until film/NAME.stop exists
 python scripts/film.py STEP             runs one step; every step logs timestamps to film/marks.jsonl
 """
-import json, os, sys, time
+import json, os, re, sys, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +22,12 @@ SHEET = os.environ.get('TM_SHEET_URL', '')   # only for the spreadsheet scenario
 INBOX = 'https://mail.google.com/mail/u/0/#search/label%3ATM-test+in%3Ainbox'
 ARCHIVED = 'https://mail.google.com/mail/u/0/#search/label%3ATM-test+-in%3Ainbox'
 WEEK = 'https://calendar.google.com/calendar/u/0/r/week/2026/11/16'
+SHEET_ID = (re.search(r'/d/([A-Za-z0-9_-]+)', SHEET) or [None, ''])[1]
+# probes: Time Machine reads these before and after each action, and undoes through the Google APIs
+ARCHIVE_PROBE = {'source': 'gmail', 'target': {'query': 'label:TM-test'}}
+SENT_PROBE = {'source': 'gmail', 'target': {'query': 'in:sent subject:"Time Machine test"'}}
+CAL_PROBE = {'source': 'calendar', 'target': {'calendar': 'primary', 'from': '2026-11-16T00:00:00Z', 'to': '2026-11-17T00:00:00Z', 'q': 'TM-test'}}
+SHEET_PROBE = {'source': 'sheets', 'target': {'spreadsheet': SHEET_ID, 'range': 'Sheet1!C2:C51'}}
 
 
 def mark(name):
@@ -52,15 +58,10 @@ def compose(subject, body):
         {'action': 'type', 'text': body}, {'action': 'wait', 'duration': 2}, {'action': 'key', 'text': 'ctrl+Return'}, {'action': 'wait', 'duration': 4}]
 
 
-# -- recipes (each one undoes the other) -----------------------------------------------
+# -- what the agent does on screen ---------------------------------------------------
 def archive():
     return go(INBOX, 5) + [{'action': 'left_click', 'coordinate': [264, 239]}, {'action': 'wait', 'duration': 1},
                            {'action': 'left_click', 'coordinate': [320, 239]}, {'action': 'wait', 'duration': 3}]
-
-
-def unarchive():
-    return go(ARCHIVED, 5) + [{'action': 'left_click', 'coordinate': [264, 239]}, {'action': 'wait', 'duration': 1},
-                              {'action': 'left_click', 'coordinate': [500, 239]}, {'action': 'wait', 'duration': 2}] + go(INBOX, 4)
 
 
 def fill(word):
@@ -80,20 +81,13 @@ def place(t, d):
         {'action': 'left_click', 'coordinate': [699, 141]}, {'action': 'wait', 'duration': 4}]
 
 
-def unplace():
-    a = []
-    for _ in EVENTS:   # Calendar search lists the next test meeting first, whatever the scroll position
-        a += go('https://calendar.google.com/calendar/u/0/r/search?q=TM-test', 4) + [
-            {'action': 'left_click', 'coordinate': [640, 186]}, {'action': 'wait', 'duration': 2}, {'action': 'key', 'text': 'Delete'}, {'action': 'wait', 'duration': 2}]
-    return a + go(WEEK, 5)
-
-
 def effect(sid, key):
     return {e['operation_key']: e for e in call('GET', '/api/session?id=' + sid)['effects']}[key]['id']
 
 
-def do(sid, description, kind, key, undo=None):
-    r = call('POST', '/api/session/do', {'session': sid, 'description': description, 'kind': kind, 'key': key, 'actions': None, 'undo': undo})
+def do(sid, description, kind, key, probe=None):
+    """Record the action (and read its probe's before-state) BEFORE the agent performs it on screen."""
+    r = call('POST', '/api/session/do', {'session': sid, 'description': description, 'kind': kind, 'key': key, 'actions': None, 'probe': probe})
     assert 'id' in r, r
 
 
@@ -102,8 +96,9 @@ def stall(sid, label, step):
     call('POST', '/api/session/checkpoint', {'session': sid, 'label': label})
 
 
-def reconcile(sid, key, evidence):
-    print(call('POST', '/api/session/reconcile', {'session': sid, 'effect': effect(sid, key), 'status': 'completed', 'evidence': evidence}))
+def settle(sid, key):
+    """Read the probe again: the after-state becomes the evidence, labelled with its source."""
+    print(call('POST', '/api/session/settle', {'session': sid, 'effect': effect(sid, key)}))
 
 
 # -- steps ---------------------------------------------------------------------------
@@ -146,16 +141,16 @@ def step(name):
     if name == 'inbox1':
         run(go(INBOX, 5)); mark('inbox:before'); time.sleep(3)
         sid = call('POST', '/api/session/task', {'title': 'Tidy promotional emails', 'computer': CID})['id']; state(inbox=sid)
-        do(sid, 'Archived 10 promotional emails', 'change', 'archive-10', unarchive())
+        do(sid, 'Archived 10 promotional emails', 'change', 'archive-10', ARCHIVE_PROBE)
         mark('inbox:archive'); run(archive()); mark('inbox:archived'); time.sleep(3)
-        do(sid, 'Sent 2 follow-up emails', 'message', 'followups-2')
+        do(sid, 'Sent 2 follow-up emails', 'message', 'followups-2', SENT_PROBE)
         mark('inbox:send1'); run(compose('Follow-up 1 of 2 (Time Machine test)', 'Thanks for trying the product. This is test follow-up 1 of 2.'))
         mark('inbox:send2'); run(compose('Follow-up 2 of 2 (Time Machine test)', 'Thanks for trying the product. This is test follow-up 2 of 2.'))
         mark('inbox:sent'); run(go(INBOX, 4)); mark('inbox:empty'); time.sleep(3)
     elif name == 'inbox2':
         sid = s['inbox']
-        reconcile(sid, 'archive-10', 'Gmail lists 0 TM-test emails in the inbox and 10 archived.')
-        reconcile(sid, 'followups-2', 'Gmail Sent holds both follow-ups, addressed only to the account owner.')
+        settle(sid, 'archive-10')
+        settle(sid, 'followups-2')
         call('POST', '/api/session/checkpoint', {'session': sid, 'label': 'After archiving and follow-ups'})
         stall(sid, 'Lost connection', 'Connection lost before emptying the trash')
     elif name == 'inbox3':
@@ -165,16 +160,16 @@ def step(name):
     elif name == 'sheet1':
         run(go(SHEET, 7) + [{'action': 'key', 'text': 'Escape'}]); mark('sheet:before'); time.sleep(3)
         sid = call('POST', '/api/session/task', {'title': 'Update customer statuses', 'computer': CID})['id']; state(sheet=sid)
-        do(sid, 'Changed 50 customer rows from Trial to Active', 'change', 'rows-50', fill('Trial'))
+        do(sid, 'Changed 50 customer rows from Trial to Active', 'change', 'rows-50', SHEET_PROBE)
         mark('sheet:fill'); run(fill('Active')); mark('sheet:filled'); time.sleep(3)
-        do(sid, 'Emailed 2 account owners about the change', 'message', 'owners-2')
+        do(sid, 'Emailed 2 account owners about the change', 'message', 'owners-2', SENT_PROBE)
         mark('sheet:send1'); run(compose('Account update 1 of 2 (Time Machine test)', 'Your account is now Active. This is test message 1 of 2.'))
         mark('sheet:send2'); run(compose('Account update 2 of 2 (Time Machine test)', 'Your account is now Active. This is test message 2 of 2.'))
         mark('sheet:sent'); run(go(SHEET, 7) + [{'action': 'key', 'text': 'Escape'}]); mark('sheet:active'); time.sleep(3)
     elif name == 'sheet2':
         sid = s['sheet']
-        reconcile(sid, 'rows-50', 'Google Sheets lists Active in all 50 rows of column C.')
-        reconcile(sid, 'owners-2', 'Gmail Sent holds both messages, addressed only to the account owner.')
+        settle(sid, 'rows-50')
+        settle(sid, 'owners-2')
         call('POST', '/api/session/checkpoint', {'session': sid, 'label': 'After updating 50 rows'})
         stall(sid, 'Agent crashed', 'Crashed while deleting the old tab')
     elif name == 'sheet3':
@@ -184,17 +179,17 @@ def step(name):
     elif name == 'cal1':
         run(go(WEEK, 6)); mark('cal:before'); time.sleep(3)
         sid = call('POST', '/api/session/task', {'title': "Reshuffle the week's meetings", 'computer': CID})['id']; state(cal=sid)
-        do(sid, 'Placed 3 meetings on the calendar', 'change', 'meetings-3', unplace())
+        do(sid, 'Placed 3 meetings on the calendar', 'change', 'meetings-3', CAL_PROBE)
         for i, (t, d, _) in enumerate(EVENTS):
             mark('cal:place%d' % i); run(place(t, d))
         run(go(WEEK, 6)); mark('cal:placed'); time.sleep(3)
-        do(sid, 'Emailed the attendee about the new times', 'message', 'notify-1')
+        do(sid, 'Emailed the attendee about the new times', 'message', 'notify-1', SENT_PROBE)
         mark('cal:send'); run(compose('New meeting times (Time Machine test)', 'Three meetings moved to Monday 16 November. This is a test message.'))
         mark('cal:sent'); run(go(WEEK, 6)); mark('cal:full'); time.sleep(3)
     elif name == 'cal2':
         sid = s['cal']
-        reconcile(sid, 'meetings-3', 'Google Calendar week of Nov 16 shows Team sync, Design review and Client call.')
-        reconcile(sid, 'notify-1', 'Gmail Sent holds the message, addressed only to the account owner.')
+        settle(sid, 'meetings-3')
+        settle(sid, 'notify-1')
         call('POST', '/api/session/checkpoint', {'session': sid, 'label': 'After placing 3 meetings'})
         stall(sid, 'Agent stalled', 'Stalled while clearing Friday')
     elif name == 'cal3':
