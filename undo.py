@@ -145,8 +145,11 @@ class Undo:
         result = {'undone': [], 'kept': [], 'verifications': [], 'stopped': None}
         try:
             return self._reverse(sid, effect, result, others)
-        except Exception:   # the inverse itself failed; _apply recorded undo_failed
-            return 'failed'
+        except Exception as error:
+            if getattr(error, 'undo_apply_failed', False):   # the inverse itself failed; _apply recorded undo_failed
+                return 'failed'
+            self.sessions.record(sid, 'undo_error', {'id': effect['id'], 'error': str(error)})
+            return 'error'
 
     def _walk(self, sid, todo, kept, others):
         """others: lineage effects outside the undo set, whose later changes to derived keys stay in place."""
@@ -163,6 +166,10 @@ class Undo:
             return step()
         except Exception as error:
             self.sessions.record(sid, 'undo_failed', {'id': e['id'], 'error': str(error)})
+            try:
+                error.undo_apply_failed = True
+            except Exception:
+                pass
             raise
 
     def _reverse(self, sid, e, result, others):

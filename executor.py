@@ -70,6 +70,8 @@ class Executor:
             return outcomes.FAILED, 'Values did not return to what was recorded'
         if reason == 'failed':
             return outcomes.FAILED, 'The app refused the reversal'
+        if reason == 'error':
+            return outcomes.UNCERTAIN, 'Time Machine hit an error while reversing this action; check the app'
         if reason == 'read_failed':
             return outcomes.UNCERTAIN, 'Could not read the result'
         if self._effect(sid, effect['id'])['status'] != 'undone':
@@ -82,12 +84,15 @@ class Executor:
 
     def _template(self, sid, effect, step):
         call = step['call']
-        key = hashlib.sha256(f"{effect['id']}:{step['order']}".encode()).hexdigest()
-        earlier = next((e for e in self.sessions.effects(sid) if e['operation_key'] == key), None)
+        key = hashlib.sha256(f"{effect['id']}:recovery".encode()).hexdigest()   # stable: a plan position shifts between runs
+        earlier = next((e for e in self.sessions.effects(sid)
+                        if e['operation_key'] == key or (e.get('channel') == 'recovery' and e.get('parent') == effect['id'])), None)
         if earlier:
             if earlier['status'] == 'completed':
                 return self._finish(sid, effect, step)
             return outcomes.UNCERTAIN, 'An earlier attempt at this step has an uncertain outcome; reconcile it first'
+        if call['server'] not in self.clients:
+            return outcomes.FAILED, f"No connection to {call['server']} is configured"
         tools = self.planner.tools(call['server'])
         found = classifier.classify(call['server'], call['tool'], call['args'], tools.get(call['tool']), self.native)
         action = {**actions.normalize('recovery', call['server'], call['tool'], call['args'], session=sid), **found,
@@ -104,9 +109,8 @@ class Executor:
         except ConnectionRefusedError:
             self.gate.settle(sid, rid, error='not_started')
             return outcomes.FAILED, 'The upstream server refused the connection'
-        except (McpError, OSError, KeyError) as error:
-            if rid:
-                self.gate.settle(sid, rid, error=str(error) or 'error')
+        except (McpError, OSError) as error:
+            self.gate.settle(sid, rid, error=str(error) or 'error')
             return outcomes.UNCERTAIN, f'Upstream error: {error}'
         self.gate.settle(sid, rid, result)
         if result.get('isError'):
@@ -117,7 +121,7 @@ class Executor:
     def _finish(self, sid, effect, step):
         state, evidence = outcomes.REPORTED, f"Reported by the tool: {step['call']['tool']} succeeded"
         check = step.get('check')
-        if check:
+        if check and check['server'] in self.clients:
             before = effect.get('before') or {}
             try:
                 seen = extract(self.clients[check['server']].call_tool(check['tool'], check['args'])) or {}
@@ -131,7 +135,7 @@ class Executor:
                 state, evidence = outcomes.CONFIRMED, probes.evidence(effect.get('server'), detail)
             elif result == 'mismatch':
                 state, evidence = outcomes.FAILED, 'The app shows different values after the reversal'
-        else:
+        else:   # no check, or no connection to run it: nothing was compared
             self.sessions.verify(sid, effect['id'], None, 'none', 'not_checked', [])
         self.sessions.annotate(sid, effect['id'], outcome=state)
         if state in outcomes.RESTORED:
