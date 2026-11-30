@@ -59,6 +59,47 @@ Set `STORE_URL` and `STORE_ADMIN_TOKEN` in `.env` so Time Machine can probe it. 
 
 `python scripts/page_demo.py page1` then `page2` adds and selectively undoes a todo on a site with no integration. It needs an **Android** Maritime computer, because `ui_tree` is Android-only.
 
+### Agent recovery runtime (MCP proxy)
+
+Time Machine can sit between an agent and its MCP servers. Every tool call is classified, checked against policy, recorded *before* it is forwarded, and settled after.
+
+1. `python connections.py init`, then edit `connections.json` (kept out of git; owner-only where the OS allows): put your Maritime key in the `Authorization` header and add any other MCP servers under `upstreams`.
+2. Set `TIME_MACHINE_TOKEN` in `.env` to a long random string so agent configs survive restarts, then run `python server.py`.
+3. Point the agent at Time Machine instead of the server. `POST /mcp` requires the `X-Local-Token` header. For Claude Code:
+
+```bash
+claude mcp add --transport http time-machine http://127.0.0.1:8765/mcp --header "X-Local-Token: <your TIME_MACHINE_TOKEN>"
+```
+
+What happens to each call:
+- **Reads** pass straight through.
+- **Sends** wait 20 s first; cancel them with `POST /api/effect/cancel`.
+- **Payments**, **exact repeats of irreversible actions**, and **actions on something with an uncertain outcome** return "Waiting for approval" until you `POST /api/effect/approve`.
+
+To undo, call `POST /api/recovery/plan`, review the steps (any step from inference or an AI model needs your approval), then `POST /api/recovery/run` with the receipt.
+
+Each step ends in exactly one state:
+
+| State | Means |
+|---|---|
+| Confirmed restored | read back from the app and matched |
+| Reported successful | the app said it worked; nothing could be read back |
+| Partially restored | some things reversed, others not |
+| Conflict detected | someone changed it since; nothing was touched |
+| Failed | the app refused or the values didn't match |
+| Uncertain | no way to tell (timeout, unreadable) |
+| Irreversible | sends, payments and similar: kept on record |
+| Unsupported | no way back was found, or the earlier state wasn't kept |
+
+After a recovery, the agent's next tool result starts with a short note saying what was reversed. **The agent's own memory is never rewound.**
+
+Gate overhead measured on the dev machine (Windows): p95 about 3 to 4 ms against a 20 ms target.
+
+### Live checks (to run by hand)
+
+- [ ] A Claude Code agent through `/mcp` in front of Maritime: one `write_file` then undo (expect *Confirmed restored*), one `computer` action kept as unknown, one staged send cancelled.
+- [ ] One Google action through a Google MCP server, undone with approval.
+
 ## How it works
 
 ```
@@ -86,10 +127,15 @@ agent / script ──► SessionRunner ──► resource adapters (Maritime com
 - **Page-tier undo still replays clicks; Google and store undo use their APIs.** Click replay depends on page layout and screen coordinates. A native snapshot/restore of a whole computer from Maritime would remove most of that fragility.
 - **The page probe works on Android computers only** (`ui_tree` is Android-only). Maritime doesn't document the `ui_tree` response, so the parser was built against a fixture written from the docs, not a captured response.
 - **Not yet run live:** the probe-based `film.py` steps, `store_demo.py` and `page_demo.py` compile and their engine paths are tested, but they have not been run against a real computer since probes were added.
+- **The MCP proxy only sees calls that go through it.** An agent that also talks to a server directly bypasses Time Machine.
+- **Maritime-hosted agents can't reach the proxy yet.** It listens on 127.0.0.1 only.
+- **Not yet run live:** the proxy against a real Claude Code agent and Maritime, the staged-send cancel, and approved recovery through a real Google MCP server. The checks are listed above and haven't been done.
+- The ledger uses SQLite WAL with synchronous=NORMAL for speed: it survives app crashes, but a power loss can drop the last few writes.
+- A recovery attempt that ended "not started" (for example connection refused) currently blocks further retries for that action until it is handled by hand.
 - Unverified: whether a restored sandbox resumes memory or only disk, snapshot limits and rate limits. Snapshots accumulate and may be billed until removed.
 - Reconciling an uncertain action *by hand* uses evidence the user supplies. Probed actions settle from a stored read instead.
 - The server is built for one person on one computer (loopback only, per-run token, one shared SQLite file). The local database is not encrypted; don't capture passwords or payment credentials into session state. Do not expose it on a public network.
-- 141 tests cover persistence, corruption rejection, path boundaries, the ledger, rewind rules, probes, selective undo, verification, the store and the HTTP layer, mostly against simulated transports. Live behaviour was verified by hand on a real Maritime computer and sandbox in November 2026. The browser extension has not been tested in Chrome.
+- 326 tests cover persistence, corruption rejection, path boundaries, the ledger, rewind rules, probes, selective undo, verification, the store and the HTTP layer, mostly against simulated transports. Live behaviour was verified by hand on a real Maritime computer and sandbox in November 2026. The browser extension has not been tested in Chrome.
 
 ## Proposal
 

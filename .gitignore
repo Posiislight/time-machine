@@ -17,3 +17,4 @@ walkthrough/[0-9]-*.png
 scripts/*_step*.py
 scripts/record_*_ui.py
 walkthrough/*.mp4
+connections.json
