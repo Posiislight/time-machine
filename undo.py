@@ -95,10 +95,11 @@ class Undo:
             if e.get('probe') and e['status'] == 'completed':
                 adapter = self._adapter(e)
                 try:
-                    current = adapter.read(e['probe'].get('target'))
+                    snapshot = adapter.read(e['probe'].get('target'))
                 except Exception as error:   # unreadable means drift can't be ruled out
                     reasons.append(f"{e['detail']}: could not read {e['source']} ({error})")
-                else:
+                else:   # only keys this undo touches, so unrelated activity keeps the receipt valid
+                    current = {k: snapshot[k] for k in _keys(e, 'state', 'derived') if k in snapshot}
                     drift = [d for d in self._drift(adapter, e, current) if not d['ok']]
                 if drift:
                     reasons.append(f"{e['detail']}: changed since it was recorded")

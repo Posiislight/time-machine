@@ -126,6 +126,14 @@ class UndoTests(unittest.TestCase):
         self.assertEqual(self.engine.state(self.sid)['verifications'][-1]['result'], 'not_checked')
         self.assertEqual(self.effects()[0]['status'], 'completed')
 
+    def test_unrelated_world_change_keeps_the_receipt_valid(self):
+        qty = self.record('qty', {'store:cart:item:paper:qty': 100})
+        plan = self.engine_undo.preview(self.sid, qty)
+        self.assertEqual(plan['effects'][0]['current'], {'store:cart:item:paper:qty': 100})
+        self.probe.world['store:cart:item:pens:qty'] = 3   # no effect in the set changed this key
+        result = self.engine_undo.run(self.sid, qty, plan['receipt'], True)
+        self.assertEqual(result['undone'], [qty])
+
     def test_stale_receipt_is_refused(self):
         qty = self.record('qty', {'store:cart:item:paper:qty': 100})
         plan = self.engine_undo.preview(self.sid, qty)
