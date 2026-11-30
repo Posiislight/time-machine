@@ -155,6 +155,7 @@ class PlannerTests(unittest.TestCase):
         step = self.planner_with(p, native=NATIVE, trusted=('crm',)).plan(self.sid, effects=[eid])['steps'][0]
         self.assertEqual((step['source'], step['check'], step['best_outcome']), ('pattern', None, 'Reported successful'))
         self.assertIn('verification step dropped: delete_thing is not a known read', step['note'])
+        self.assertTrue(step['needs_approval'])   # its trust rested on the check it no longer has
         p = self.pattern(True, check={'tool': 'get_contact', 'args': {}})   # readOnlyHint but the server is not trusted
         step = self.planner_with(p).plan(self.sid, effects=[eid])['steps'][0]
         self.assertIsNone(step['check'])

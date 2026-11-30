@@ -138,7 +138,7 @@ class Planner:
             return unsupported(f'{source} recovery rejected: {error}')
         if any(v == TOO_LARGE for v in _leaves([call['args'], rendered_check and rendered_check['args']])):
             return unsupported('The earlier content was too large to keep')
-        trusted = source == 'pattern' and self.patterns.trusted(found, e.get('server_version'))
+        trusted = source == 'pattern' and not dropped and self.patterns.trusted(found, e.get('server_version'))
         blind = not e.get('before') and not rendered_check   # nothing to detect a conflict with
         note = '; '.join(n for n in (found.get('rationale'), dropped) if n) or None
         return {**base, 'source': source, 'call': call, 'check': rendered_check,
