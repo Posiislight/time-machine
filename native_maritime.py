@@ -1,0 +1,98 @@
+"""What Time Machine knows natively about Maritime's MCP tools, and the write_file recovery. Execution plane."""
+import re
+import shlex
+
+import probes
+
+ROOTS = ('/data/', '/home/desk/')
+TOO_LARGE = '[too large to keep]'
+MAX_FILE = 200_000
+MISSING = re.compile(r'not found|no such file|does not exist|ENOENT', re.I)
+IDENTITY = ('computer_id', 'user_id')   # copied from the agent's call onto Time Machine's own reads and writes
+
+
+def safe_path(path):
+    if not isinstance(path, str) or not path.startswith(ROOTS) or '/../' in path + '/' or '\x00' in path:
+        raise ValueError(f'Path is outside /data and /home/desk: {path!r}')
+    return path
+
+
+def _text(result):
+    parts = [b.get('text', '') for b in (result or {}).get('content') or [] if isinstance(b, dict) and b.get('type') == 'text']
+    return '\n'.join(parts) if parts else None
+
+
+def _identity(args):
+    return {k: args[k] for k in IDENTITY if k in args}
+
+
+def _file_resources(args):
+    path = args.get('path')
+    return ['file:' + path] if isinstance(path, str) else []
+
+
+def _write_probe(args):
+    path = args.get('path')
+    if not isinstance(path, str) or not path.startswith(ROOTS) or '/../' in path + '/':
+        return None
+    return {'source': 'maritime_file', 'target': {'path': path, 'identity': _identity(args)}}
+
+
+def _read_values(args, result):
+    path, text = args.get('path'), _text(result)
+    if not isinstance(path, str) or (result or {}).get('isError') or text is None or len(text) > MAX_FILE:
+        return None
+    return 'file:' + path, {'file:' + path: text}
+
+
+def _android(args):
+    return 'read' if args.get('action') in ('ui_tree', 'list_apps') else 'unknown'
+
+
+def table(server='maritime'):
+    return {server: {
+        'read_file': {'category': 'read', 'reads': _read_values},
+        'get_computer': {'category': 'read'},
+        'takeover_status': {'category': 'read'},
+        'request_takeover': {'category': 'read'},
+        'android': {'category': _android},
+        'write_file': {'category': 'update', 'resources': _file_resources, 'probe': _write_probe},
+        'run_shell': {'category': 'machine'},
+        'close_computer': {'category': 'machine'},
+        'computer': {'category': 'unknown'},
+        'computer_batch': {'category': 'unknown'},
+    }}
+
+
+class FileProbe(probes.ProbeAdapter):
+    """Reads and restores one file through Time Machine's own Maritime MCP session."""
+    source = 'maritime_file'
+
+    def __init__(self, client):
+        self.client = client
+
+    def read(self, target):
+        path = safe_path((target or {}).get('path'))
+        result = self.client.call_tool('read_file', {'path': path, **(target or {}).get('identity', {})})
+        text = _text(result)
+        if result.get('isError'):
+            if text and MISSING.search(text):
+                return {'file:' + path: None}
+            raise ValueError(f'Maritime could not read {path}: {text or "error"}')
+        if text is None:
+            raise ValueError(f'Maritime returned no text for {path}')
+        return {'file:' + path: TOO_LARGE if len(text) > MAX_FILE else text}
+
+    def restore(self, target, before, current):
+        path = safe_path(target.get('path'))
+        value, identity = before.get('file:' + path), target.get('identity', {})
+        if value == TOO_LARGE:
+            raise ValueError("The file's earlier content was too large to keep")
+        if value is None:
+            call = ('run_shell', {'command': 'rm -f -- ' + shlex.quote(path), **identity})
+        else:
+            call = ('write_file', {'path': path, 'content': value, **identity})
+        result = self.client.call_tool(*call)
+        if result.get('isError'):
+            raise ValueError(f'Maritime refused {call[0]}: {_text(result) or "error"}')
+        return {'calls': [f'{call[0]} {path}']}

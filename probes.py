@@ -2,8 +2,8 @@
 import json
 import os
 
-SOURCE_TIER = {'gmail': 'service', 'calendar': 'service', 'sheets': 'service', 'store': 'service', 'page': 'page'}
-SOURCE_LABEL = {'gmail': 'Google Gmail', 'calendar': 'Google Calendar', 'sheets': 'Google Sheets', 'store': 'Northwind Supply', 'page': 'the page'}
+SOURCE_TIER = {'gmail': 'service', 'calendar': 'service', 'sheets': 'service', 'store': 'service', 'page': 'page', 'maritime_file': 'service'}
+SOURCE_LABEL = {'gmail': 'Google Gmail', 'calendar': 'Google Calendar', 'sheets': 'Google Sheets', 'store': 'Northwind Supply', 'page': 'the page', 'maritime_file': 'the Maritime computer'}
 MAX_KEYS = 200
 MAX_BYTES = 256_000
 
