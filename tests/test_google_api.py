@@ -1,10 +1,10 @@
 import unittest
 from unittest import mock
-from urllib.parse import parse_qs, quote
+from urllib.parse import parse_qs, quote, urlparse
 
 import google_api
 import probes
-from google_api import GmailProbe, GoogleAuth
+from google_api import CalendarProbe, GmailProbe, GoogleAuth, SheetsProbe
 
 
 class FakeGoogle:
@@ -100,6 +100,97 @@ class GmailTests(unittest.TestCase):
         self.assertEqual(probe.appended_kind(), 'message')
 
 
+class CalendarTests(unittest.TestCase):
+    EV = {'summary': 'Sync', 'start': '2026-12-01T10:00:00Z', 'end': '2026-12-01T11:00:00Z'}
+
+    def test_calendar_read_shapes_events(self):
+        fake, probe = make(CalendarProbe, ('GET', '/events?', 200, {'items': [
+            {'id': 'e1', 'summary': 'Sync', 'start': {'dateTime': '2026-12-01T10:00:00Z'}, 'end': {'dateTime': '2026-12-01T11:00:00Z'}},
+            {'id': 'e2', 'summary': 'Holiday', 'start': {'date': '2026-12-25'}, 'end': {'date': '2026-12-26'}}]}))
+        snap = probe.read({'calendar': 'me@x.com', 'from': '2026-12-01T00:00:00Z', 'to': '2026-12-31T00:00:00Z', 'q': 'TM'})
+        self.assertEqual(snap['calendar:event:e1'], self.EV)
+        self.assertEqual(snap['calendar:event:e2'], {'summary': 'Holiday', 'start': '2026-12-25', 'end': '2026-12-26'})
+        url = [c[1] for c in fake.calls if '/events' in c[1]][0]
+        self.assertTrue(url.startswith('https://www.googleapis.com/calendar/v3/calendars/me%40x.com/events?'))
+        q = parse_qs(urlparse(url).query)
+        self.assertEqual((q['singleEvents'], q['q'], q['timeMin'], q['timeMax']), (['true'], ['TM'], ['2026-12-01T00:00:00Z'], ['2026-12-31T00:00:00Z']))
+
+    def test_calendar_restore_deletes_placed_events(self):
+        fake, probe = make(CalendarProbe, ('DELETE', '/events/new1', 204, {}))
+        done = probe.restore({'calendar': 'primary'}, {'calendar:event:new1': None}, {'calendar:event:new1': self.EV})
+        deletes = [c[1] for c in fake.calls if c[0] == 'DELETE']
+        self.assertEqual(deletes, ['https://www.googleapis.com/calendar/v3/calendars/primary/events/new1'])
+        self.assertEqual(len(done['calls']), 1)
+
+    def test_calendar_restore_patches_and_reinserts(self):
+        fake, probe = make(CalendarProbe, ('PATCH', '/events/e1', 200, {}), ('POST', '/events', 200, {'id': 'fresh'}))
+        day = {'summary': 'Holiday', 'start': '2026-12-25', 'end': '2026-12-26'}
+        probe.restore({'calendar': 'primary'}, {'calendar:event:e1': self.EV, 'calendar:event:e2': day},
+                      {'calendar:event:e1': dict(self.EV, summary='Moved')})
+        patch = [c for c in fake.calls if c[0] == 'PATCH'][0]
+        self.assertEqual(patch[2], {'summary': 'Sync', 'start': {'dateTime': self.EV['start']}, 'end': {'dateTime': self.EV['end']}})
+        insert = [c for c in fake.calls if c[0] == 'POST' and c[1].endswith('/events')][0]
+        self.assertEqual(insert[2], {'summary': 'Holiday', 'start': {'date': '2026-12-25'}, 'end': {'date': '2026-12-26'}})
+
+    def test_calendar_reinserted_event_matches_by_content(self):
+        probe = CalendarProbe(None)
+        ev = self.EV
+        detail = probe.matches({'calendar:event:e1': ev}, {'calendar:event:e7': dict(ev)}, ['calendar:event:e1'])
+        self.assertEqual(len(detail), 1)
+        self.assertTrue(detail[0]['ok'])
+        self.assertEqual(detail[0]['matched_id'], 'e7')
+        other = probe.matches({'calendar:event:e1': ev}, {'calendar:event:e7': dict(ev, summary='Else')}, ['calendar:event:e1'])
+        self.assertFalse(other[0]['ok'])
+        self.assertNotIn('matched_id', other[0])
+        # an event that is itself a before key is never a stand-in
+        self.assertFalse(probe.matches({'calendar:event:e1': ev, 'calendar:event:e2': ev}, {'calendar:event:e2': ev}, ['calendar:event:e1'])[0]['ok'])
+        # a placed event that was deleted compares None with None
+        self.assertTrue(probe.matches({'calendar:event:n': None}, {}, ['calendar:event:n'])[0]['ok'])
+
+    def test_calendar_deleted_event_is_conditional(self):
+        probe = CalendarProbe(None)
+        self.assertEqual(probe.reversibility({'calendar:event:e1': self.EV}, {}), 'conditional')
+        self.assertEqual(probe.reversibility({'calendar:event:e1': self.EV}, {'calendar:event:e1': dict(self.EV, summary='b')}), 'reversible')
+        self.assertEqual(probe.reversibility({}, {'calendar:event:e1': self.EV}), 'reversible')
+
+
+class SheetsTests(unittest.TestCase):
+    def test_sheets_keys_use_a1_offsets(self):
+        fake, probe = make(SheetsProbe, ('GET', '/values/', 200, {'range': 'Sheet1!C2:C4', 'values': [['10'], ['20'], ['30']]}))
+        snap = probe.read({'spreadsheet': 'S1', 'range': 'Sheet1!C2:C4'})
+        self.assertEqual(snap, {'sheets:S1!C2': '10', 'sheets:S1!C3': '20', 'sheets:S1!C4': '30'})
+        self.assertEqual(fake.calls[-1][1], 'https://sheets.googleapis.com/v4/spreadsheets/S1/values/' + quote('Sheet1!C2:C4', safe=''))
+
+    def test_sheets_rectangle_and_empty_cells(self):
+        _, probe = make(SheetsProbe, ('GET', '/values/', 200, {'values': [['a', 'b'], ['c']]}))
+        snap = probe.read({'spreadsheet': 'S1', 'range': 'B2:D4'})
+        self.assertEqual(len(snap), 9)
+        self.assertEqual((snap['sheets:S1!B2'], snap['sheets:S1!C2'], snap['sheets:S1!D2']), ('a', 'b', ''))
+        self.assertEqual((snap['sheets:S1!B3'], snap['sheets:S1!C3'], snap['sheets:S1!B4']), ('c', '', ''))
+
+    def test_sheets_column_letters_roll_over(self):
+        _, probe = make(SheetsProbe, ('GET', '/values/', 200, {'values': [['x', 'y']]}))
+        self.assertEqual(sorted(probe.read({'spreadsheet': 'S', 'range': 'Z1:AA1'})), ['sheets:S!AA1', 'sheets:S!Z1'])
+
+    def test_sheets_restore_writes_before_grid(self):
+        fake, probe = make(SheetsProbe, ('PUT', '/values/', 200, {}))
+        before = {'sheets:S1!B2': 'a', 'sheets:S1!C2': 'b', 'sheets:S1!B3': 'c', 'sheets:S1!C3': ''}
+        done = probe.restore({'spreadsheet': 'S1', 'range': 'Sheet1!B2:C3'}, before, {k: 'x' for k in before})
+        puts = [c for c in fake.calls if c[0] == 'PUT']
+        self.assertEqual(len(puts), 1)
+        self.assertTrue(puts[0][1].endswith('/values/' + quote('Sheet1!B2:C3', safe='') + '?valueInputOption=RAW'))
+        self.assertEqual(puts[0][2]['values'], [['a', 'b'], ['c', '']])
+        self.assertEqual(len(done['calls']), 1)
+
+    def test_sheets_restore_of_a_subset_does_not_clobber_other_cells(self):
+        fake, probe = make(SheetsProbe, ('PUT', '/values/', 200, {}))
+        probe.restore({'spreadsheet': 'S1', 'range': 'Sheet1!B2:C3'}, {'sheets:S1!C3': 'z'}, {'sheets:S1!C3': 'x'})
+        puts = [c for c in fake.calls if c[0] == 'PUT']
+        self.assertEqual(len(puts), 1)
+        self.assertIn('/values/' + quote('Sheet1!C3', safe=''), puts[0][1])
+        self.assertEqual(puts[0][2]['values'], [['z']])
+
+
 class RegistryTests(unittest.TestCase):
     ENV = {'STORE_URL': '', 'STORE_ADMIN_TOKEN': ''}
 
@@ -113,7 +204,7 @@ class RegistryTests(unittest.TestCase):
         env = dict(self.ENV, GOOGLE_CLIENT_ID='a', GOOGLE_CLIENT_SECRET='b', GOOGLE_REFRESH_TOKEN='c')
         with mock.patch.dict('os.environ', env), mock.patch.object(google_api, 'request_json', side_effect=AssertionError('network')):
             reg = probes.registry()
-        self.assertIn('gmail', reg)
+        self.assertEqual(set(reg), {'gmail', 'calendar', 'sheets'})
         self.assertEqual({a.auth for a in reg.values() if hasattr(a, 'auth')}, {reg['gmail'].auth})
 
 

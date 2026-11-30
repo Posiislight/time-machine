@@ -66,6 +66,6 @@ def registry():
     if cid and secret and refresh:
         import google_api   # lazy: google_api imports this module
         auth = google_api.GoogleAuth(cid, secret, refresh)   # one shared token cache; no network until first use
-        for name, cls in (('gmail', 'GmailProbe'),):
+        for name, cls in (('gmail', 'GmailProbe'), ('calendar', 'CalendarProbe'), ('sheets', 'SheetsProbe')):
             adapters[name] = getattr(google_api, cls)(auth)
     return adapters
