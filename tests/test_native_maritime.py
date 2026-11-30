@@ -1,7 +1,14 @@
+import tempfile
 import unittest
 
 import classifier
 import native_maritime as nm
+import probes
+from core import Store
+from gate import Gate
+from mcp_proxy import McpProxy
+from observed import ObservedStore
+from sessions import Sessions
 
 
 class FakeClient:
@@ -30,7 +37,7 @@ class NativeTableTests(unittest.TestCase):
 
     def test_categories(self):
         self.assertEqual(self.c('read_file')['category'], 'read')
-        self.assertEqual(self.c('write_file', {'path': '/data/a'})['resources'], ['file:/data/a'])
+        self.assertEqual(self.c('write_file', {'path': '/data/a'})['resources'], ['file:default:/data/a'])
         self.assertEqual(self.c('run_shell')['category'], 'machine')
         self.assertEqual(self.c('computer')['category'], 'unknown')
         self.assertEqual(self.c('android', {'action': 'ui_tree'})['category'], 'read')
@@ -43,7 +50,64 @@ class NativeTableTests(unittest.TestCase):
 
     def test_read_file_feeds_observed_values(self):
         reads = self.table['maritime']['read_file']['reads']
-        self.assertEqual(reads({'path': '/data/a'}, {'content': [{'type': 'text', 'text': 'hi'}]}), ('file:/data/a', {'file:/data/a': 'hi'}))
+        self.assertEqual(reads({'path': '/data/a'}, {'content': [{'type': 'text', 'text': 'hi'}]}), ('file:default:/data/a', {'file:/data/a': 'hi'}))
+
+    def test_file_resources_carry_identity(self):
+        self.assertEqual(self.c('write_file', {'path': '/data/a', 'computer_id': 'c1', 'user_id': 'u'})['resources'], ['file:c1:/data/a'])
+        self.assertEqual(self.c('write_file', {'path': '/data/a', 'user_id': 'u'})['resources'], ['file:u:/data/a'])
+        reads = self.table['maritime']['read_file']['reads']
+        self.assertEqual(reads({'path': '/data/a', 'computer_id': 'c2'}, {'content': [{'type': 'text', 'text': 'hi'}]}),
+                         ('file:c2:/data/a', {'file:/data/a': 'hi'}))
+
+
+class TwoComputers:
+    server_info = {'version': '1'}
+
+    def __init__(self):
+        self.files, self.calls = {('c1', '/data/cfg'): 'A-CONTENT', ('c2', '/data/cfg'): 'B-ORIGINAL'}, []
+
+    def list_tools(self):
+        return [{'name': n, 'inputSchema': {'type': 'object'}} for n in ('read_file', 'write_file', 'run_shell')]
+
+    def call_tool(self, name, args):
+        self.calls.append((name, dict(args)))
+        key = (args.get('computer_id'), args['path'])
+        if name == 'read_file':
+            return {'content': [{'type': 'text', 'text': self.files[key]}], 'isError': False}
+        self.files[key] = args['content']
+        return {'content': [{'type': 'text', 'text': 'ok'}], 'isError': False}
+
+
+class ComputerScopeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(self.tmp.name)
+        self.s, seen, self.f = Sessions(self.store), ObservedStore(self.store), TwoComputers()
+        adapters = probes.registry()
+        adapters['maritime_file'] = nm.FileProbe(self.f)
+        gate = Gate(self.s, adapters, {}, seen, 30)
+        self.p = McpProxy(gate, self.s, {'maritime': self.f}, nm.table('maritime'), (), seen)
+        self.sid = self.s.create('x', {'agent': {'recovery': 'logical', 'state': {}}})
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def _write_after_read(self, read_on, write_on):
+        self.p.call(self.sid, 'read_file', {'path': '/data/cfg', 'computer_id': read_on}, {})
+        self.f.calls.clear()
+        self.p.call(self.sid, 'write_file', {'path': '/data/cfg', 'content': 'NEW', 'computer_id': write_on}, {})
+        return next(e for e in self.s.effects(self.sid) if e.get('tool') == 'write_file')
+
+    def test_read_on_one_computer_is_not_before_state_on_another(self):
+        e = self._write_after_read('c1', 'c2')
+        self.assertEqual(e['before'], {'file:/data/cfg': 'B-ORIGINAL'})
+        self.assertEqual(self.f.calls[0], ('read_file', {'path': '/data/cfg', 'computer_id': 'c2'}))   # probed fresh
+
+    def test_read_on_same_computer_is_reused(self):
+        e = self._write_after_read('c1', 'c1')
+        self.assertEqual(e['before'], {'file:/data/cfg': 'A-CONTENT'})
+        self.assertEqual([c[0] for c in self.f.calls][0], 'write_file')   # no fresh read before the write
 
 
 class FileProbeTests(unittest.TestCase):

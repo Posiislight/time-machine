@@ -28,9 +28,15 @@ def _identity(args):
     return {k: args[k] for k in IDENTITY if k in args}
 
 
+def _resource(args, path):
+    """A file's resource id names the machine it lives on: the same path on two computers is two resources."""
+    ident = args.get('computer_id') or args.get('user_id') or 'default'
+    return f'file:{ident}:{path}'
+
+
 def _file_resources(args):
     path = args.get('path')
-    return ['file:' + path] if isinstance(path, str) else []
+    return [_resource(args, path)] if isinstance(path, str) else []
 
 
 def _write_probe(args):
@@ -44,7 +50,7 @@ def _read_values(args, result):
     path, text = args.get('path'), _text(result)
     if not isinstance(path, str) or (result or {}).get('isError') or text is None or len(text) > MAX_FILE:
         return None
-    return 'file:' + path, {'file:' + path: text}
+    return _resource(args, path), {'file:' + path: text}
 
 
 def _android(args):
