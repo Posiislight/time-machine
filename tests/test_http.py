@@ -57,6 +57,23 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body['result']['serverInfo']['name'], 'time-machine')
 
+    def test_recovery_plan_and_run_routes(self):
+        pc=patch.object(server,'CONNECTIONS',Path(self.temp.name)/'no-connections.json');pc.start();self.addCleanup(pc.stop)
+        p=FakeProbe(world={'store:a':1})
+        pa=patch('probes.registry',return_value={'store':p});pa.start();self.addCleanup(pa.stop)
+        server.reset_runtime()
+        try:   # reset closes the anchor connection, which must happen before tearDown removes the temp dir
+            rt=server.runtime()
+            sid=rt['sessions'].create('R',{'agent':{'recovery':'logical','state':{}}})
+            eid=rt['gate'].recorder.begin(sid,'a','change','Set a',probe={'source':'store','target':{}})
+            p.world['store:a']=2
+            rt['gate'].recorder.settle(sid,eid)
+            status,plan=self.request('/api/recovery/plan',{'session':sid,'effects':[eid]})
+            self.assertEqual(status,200)
+            status,out=self.request('/api/recovery/run',{'session':sid,'effects':[eid],'receipt':plan['receipt']})
+            self.assertEqual((status,out['state']),(200,'Confirmed restored'))
+        finally:
+            server.reset_runtime()
     def test_full_sample_branch_repair_diff_and_persistence(self):
         status,result=self.request('/api/sample',{});self.assertEqual(status,200)
         original=result['id'];_,state=self.request('/api/state?run='+original)

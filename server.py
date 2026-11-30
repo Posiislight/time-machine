@@ -10,6 +10,7 @@ from sessions import Sessions
 from live import Live
 from workspace import Workspace
 import undo as undo_rules
+import executor as executor_mod, planner as planner_mod
 import connections, mcp_client, mcp_proxy, native_maritime, probes
 from gate import Gate
 from observed import ObservedStore
@@ -51,7 +52,10 @@ def runtime():
             sessions=Sessions(store); seen=ObservedStore(store)
             gate=Gate(sessions,adapters,conn['policy'],seen,conn['observed_ttl'])
             proxy=mcp_proxy.McpProxy(gate,sessions,agent_side,native,conn['trusted'],seen)
-            _runtime={'conn':conn,'sessions':sessions,'gate':gate,'proxy':proxy,'own':own,'adapters':adapters,'native':native,'observed':seen}
+            undo_engine=undo_rules.Undo(sessions,adapters,Workspace(sessions).run_recipe)
+            planner=planner_mod.Planner(sessions,adapters,proxy.tool_meta)
+            executor=executor_mod.Executor(sessions,gate,planner,undo_engine,own,native)
+            _runtime={'conn':conn,'sessions':sessions,'gate':gate,'proxy':proxy,'own':own,'adapters':adapters,'native':native,'observed':seen,'undo':undo_engine,'planner':planner,'executor':executor}
         return _runtime
 def reset_runtime():
     global _runtime
@@ -120,6 +124,10 @@ class Handler(BaseHTTPRequestHandler):
                 result=Live().action(b['computer'],b['action'])
                 return self.send(200,{'result':result,'effect':eid})
             if path=='/api/live/suggest': return self.send(200,Live().suggest(b['computer'],b['task']))
+            if path=='/api/effect/approve': runtime()['gate'].approve(b['session'],b['effect'],b['decision']); return self.send(200,{'ok':True})
+            if path=='/api/effect/cancel': runtime()['gate'].cancel(b['session'],b['effect']); return self.send(200,{'ok':True})
+            if path=='/api/recovery/plan': return self.send(200,runtime()['planner'].plan(b['session'],b.get('checkpoint'),b.get('effects')))
+            if path=='/api/recovery/run': return self.send(200,runtime()['executor'].run(b['session'],b['receipt'],b.get('approvals') or [],b.get('checkpoint'),b.get('effects')))
             if path.startswith('/api/session/'):
                 engine=Sessions(store); workspace=Workspace(engine)
                 if path=='/api/session/create': return self.send(200,{'id':engine.create(b['title'],b['resources'])})

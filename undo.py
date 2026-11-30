@@ -139,6 +139,15 @@ class Undo:
         others = [e for e in self.sessions.state(sid)['effects'] if e['id'] not in members]
         return self._walk(sid, todo, [e['id'] for e in newest if classify(e) == 'irreversible'], others)
 
+    def reverse_one(self, sid, effect):
+        """Reverse a single effect with the usual drift check and verification; the executor's native tier."""
+        others = [e for e in self.sessions.state(sid)['effects'] if e['id'] != effect['id']]
+        result = {'undone': [], 'kept': [], 'verifications': [], 'stopped': None}
+        try:
+            return self._reverse(sid, effect, result, others)
+        except Exception:   # the inverse itself failed; _apply recorded undo_failed
+            return 'failed'
+
     def _walk(self, sid, todo, kept, others):
         """others: lineage effects outside the undo set, whose later changes to derived keys stay in place."""
         result = {'undone': [], 'kept': kept, 'verifications': [], 'stopped': None}

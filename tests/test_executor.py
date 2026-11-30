@@ -1,0 +1,144 @@
+import tempfile
+import unittest
+from unittest import mock
+
+import outcomes
+import undo
+from core import Store
+from executor import Executor
+from fakes import FakeProbe
+from gate import Gate
+from planner import Planner
+from recorder import Recorder
+from sessions import Sessions
+
+RES = {'agent': {'recovery': 'logical', 'state': {}}}
+TOOLS = {
+    'create_contact': {'inputSchema': {'type': 'object', 'properties': {'name': {'type': 'string'}}}},
+    'delete_contact': {'inputSchema': {'type': 'object', 'properties': {'contact_id': {'type': 'string'}}, 'required': ['contact_id']}},
+    'create_notice': {'inputSchema': {'type': 'object'}},
+}
+
+
+class FakeClient:
+    def __init__(self, handlers):
+        self.handlers, self.calls = handlers, []
+
+    def call_tool(self, name, args):
+        self.calls.append((name, args))
+        return self.handlers[name](args)
+
+
+def ok(text='ok'):
+    return {'content': [{'type': 'text', 'text': text}], 'isError': False}
+
+
+class ExecutorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.s = Sessions(Store(self.temp.name))
+        self.sid = self.s.create('Run', RES)
+        self.probe = FakeProbe(world={'store:a': 1})
+        adapters = {'store': self.probe}
+        self.recorder = Recorder(self.s, adapters, sleep=lambda s: None)
+        self.gate = Gate(self.s, adapters)
+        self.client = FakeClient({'delete_contact': lambda a: ok()})
+        self.planner = Planner(self.s, adapters, tools=lambda server: TOOLS)
+        self.ex = Executor(self.s, self.gate, self.planner, undo.Undo(self.s, adapters, lambda r: None), {'crm': self.client})
+
+    def probed(self, value):
+        eid = self.recorder.begin(self.sid, f'a{value}', 'change', f'Set a to {value}', probe={'source': 'store', 'target': {}})
+        self.probe.world['store:a'] = value
+        self.recorder.settle(self.sid, eid)
+        return eid
+
+    def created(self, key, tool='create_contact', response=None):
+        eid = self.s.effect(self.sid, key, 'external', 'pending', tool, meta={
+            'category': 'create', 'channel': 'mcp', 'server': 'crm', 'tool': tool, 'args_redacted': {'name': 'Ada'},
+            'args_hash': key, 'response': response or {'id': key}})
+        self.s.reconcile(self.sid, eid, 'completed', 'Reported by the tool')
+        return eid
+
+    def execute(self, effects, approvals=()):
+        plan = self.planner.plan(self.sid, effects=effects)
+        return self.ex.run(self.sid, plan['receipt'], [s['id'] for s in plan['steps']] if approvals == 'all' else approvals, effects=effects)
+
+    def test_native_step_confirms(self):
+        eid = self.probed(2)
+        out = self.execute([eid])
+        self.assertEqual((out['state'], out['steps'][0]['state']), (outcomes.CONFIRMED, outcomes.CONFIRMED))
+        self.assertEqual(self.probe.world['store:a'], 1)
+        self.assertEqual(self.s.effects(self.sid)[0]['status'], 'undone')
+
+    def test_native_drift_is_conflict(self):
+        eid = self.probed(2)
+        plan = self.planner.plan(self.sid, effects=[eid])
+        self.probe.world['store:a'] = 3   # someone else changed it
+        out = self.ex.run(self.sid, plan['receipt'], [], effects=[eid])
+        self.assertEqual(out['steps'][0]['state'], outcomes.CONFLICT)
+        self.assertEqual(self.probe.world['store:a'], 3)
+
+    def test_inferred_step_needs_approval_then_reports(self):
+        eid = self.created('c9')
+        plan = self.planner.plan(self.sid, effects=[eid])
+        with self.assertRaisesRegex(ValueError, 'Approve'):
+            self.ex.run(self.sid, plan['receipt'], [], effects=[eid])
+        out = self.execute([eid], 'all')
+        self.assertEqual(out['steps'][0]['state'], outcomes.REPORTED)
+        self.assertEqual(self.client.calls, [('delete_contact', {'contact_id': 'c9'})])
+        effects = {e['id']: e for e in self.s.effects(self.sid)}
+        self.assertEqual(effects[eid]['status'], 'undone')
+        recovery = [e for e in effects.values() if e.get('channel') == 'recovery']
+        self.assertEqual((recovery[0]['parent'], recovery[0]['status']), (eid, 'completed'))
+
+    def test_app_error_is_failed_and_partial_overall(self):
+        older, newer = self.created('c1'), self.created('c2')
+        self.client.handlers['delete_contact'] = lambda a: ok() if a['contact_id'] == 'c2' else {'content': [], 'isError': True}
+        out = self.execute([older, newer], 'all')
+        self.assertEqual([s['state'] for s in out['steps']], [outcomes.REPORTED, outcomes.FAILED])
+        self.assertEqual(out['state'], outcomes.PARTIAL)
+
+    def test_rerun_after_crash_does_not_call_twice(self):
+        eid = self.created('c9')
+        plan = self.planner.plan(self.sid, effects=[eid])
+        step = plan['steps'][0]
+        import hashlib
+        key = hashlib.sha256(f"{eid}:{step['order']}".encode()).hexdigest()
+        self.s.effect(self.sid, key, 'change', 'pending', 'delete_contact on crm', meta={'channel': 'recovery', 'parent': eid})
+        plan = self.planner.plan(self.sid, effects=[eid])
+        out = self.ex.run(self.sid, plan['receipt'], [s['id'] for s in plan['steps']], effects=[eid])
+        self.assertEqual(out['steps'][0]['state'], outcomes.UNCERTAIN)
+        self.assertEqual(self.client.calls, [])
+
+    def test_recovery_that_would_send_is_refused(self):
+        eid = self.created('n1', tool='create_notice')
+        self.planner.tools = lambda server: {'create_notice': TOOLS['create_notice'],
+                                             'remove_notice': {'inputSchema': {'type': 'object', 'properties': {'id': {}}, 'required': ['id']}}}
+        self.client.handlers['remove_notice'] = lambda a: ok()
+        as_send = {'category': 'send', 'confidence': 'hinted', 'resources': [], 'pattern_id': None}
+        with mock.patch('classifier.classify', return_value=as_send):   # the inverse looks like a send: the Gate must refuse it
+            out = self.execute([eid], 'all')
+        self.assertEqual(out['steps'][0]['state'], outcomes.FAILED)
+        self.assertEqual(self.client.calls, [])
+
+    def test_stale_receipt_and_held_cancel(self):
+        eid = self.probed(2)
+        with self.assertRaisesRegex(ValueError, 'Session changed'):
+            self.ex.run(self.sid, 'stale', [], effects=[eid])
+        cp = self.s.checkpoint(self.sid, 'cp')
+        held = self.s.effect(self.sid, 'h', 'message', 'held', 'Send', meta={'category': 'send'})
+        plan = self.planner.plan(self.sid, checkpoint=cp)
+        out = self.ex.run(self.sid, plan['receipt'], [], checkpoint=cp)
+        self.assertEqual(out['cancelled'], [held])
+        self.assertEqual(next(e for e in self.s.effects(self.sid) if e['id'] == held)['status'], 'not_completed')
+
+    def test_kept_irreversible_makes_run_partial(self):
+        eid = self.probed(2)
+        sent = self.s.effect(self.sid, 'm', 'message', 'completed', 'Sent', meta={'category': 'send'})
+        out = self.execute([eid, sent])
+        self.assertEqual(out['state'], outcomes.PARTIAL)
+
+
+if __name__ == '__main__':
+    unittest.main()
