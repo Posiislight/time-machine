@@ -25,7 +25,7 @@ def _inverse(effect):
 
 def classify(effect):
     inverse, tier = _inverse(effect), tier_of(effect)
-    if effect['status'] in ('pending', 'unknown'):
+    if effect['status'] in ('pending', 'unknown', 'held'):
         return 'unresolved'
     if effect['kind'] in ('message', 'payment'):
         return 'irreversible'
@@ -45,7 +45,7 @@ def _keys(effect, *roles):
 
 
 def edges(effects):
-    live = sorted((e for e in effects if e['status'] != 'not_completed'), key=lambda e: e['seq'])
+    live = sorted((e for e in effects if e['status'] not in ('not_completed', 'awaiting_approval', 'held')), key=lambda e: e['seq'])
     out = []
     for i, later in enumerate(live):
         state, declared = set(_keys(later, 'state')), later.get('depends_on') or []
@@ -86,7 +86,7 @@ class Undo:
             raise ValueError('Action not found in this session')
         if target['status'] == 'undone':
             raise ValueError('This action is already undone')
-        if target['status'] == 'not_completed':
+        if target['status'] in ('not_completed', 'awaiting_approval'):
             raise ValueError('This action never happened')
         reasons = {'read-only': ['Nothing to undo'], 'irreversible': ["This action can't be undone"]}.get(classify(target), [])
         rows, order, kept = [], [], []

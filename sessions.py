@@ -8,7 +8,12 @@ import json
 import uuid
 
 
-JSON_COLUMNS = ('probe', 'before', 'after', 'changed', 'depends_on')
+JSON_COLUMNS = ('probe', 'before', 'after', 'changed', 'depends_on', 'args_redacted', 'resources', 'response')
+STATUSES = ('pending', 'unknown', 'completed', 'not_completed', 'held', 'awaiting_approval')
+META_COLUMNS = ('category', 'channel', 'server', 'tool', 'server_version', 'args_redacted', 'args_hash', 'resources',
+                'response', 'confidence', 'pattern_id', 'parent', 'hold_until', 'outcome', 'approval')
+ANNOTATABLE = ('response', 'outcome', 'approval', 'hold_until', 'pattern_id', 'inverse')
+UNRESOLVED = ('pending', 'unknown', 'held')
 
 
 def encoded(value):
@@ -27,7 +32,7 @@ class Sessions:
                 CREATE TABLE IF NOT EXISTS session_verifications(id TEXT PRIMARY KEY, lineage TEXT, effect TEXT, created TEXT, source TEXT, tier TEXT, result TEXT, detail TEXT);
             ''')
             # databases made before undo recipes and probes existed
-            for column in ('undo', 'probe', 'source', 'before', 'after', 'changed', 'depends_on', 'inverse'):
+            for column in ('undo', 'probe', 'source', 'before', 'after', 'changed', 'depends_on', 'inverse') + META_COLUMNS:
                 try:
                     db.execute(f'ALTER TABLE session_effects ADD COLUMN {column} TEXT')
                 except Exception:
@@ -54,17 +59,20 @@ class Sessions:
     def _effects(self, db, lineage):
         return [self._decoded(r, JSON_COLUMNS) for r in db.execute('SELECT rowid AS seq, * FROM session_effects WHERE lineage=? ORDER BY rowid', (lineage,))]
 
-    def create(self, title, resources):
+    def create(self, title, resources, lineage=None):
         if not isinstance(title, str) or not title.strip() or not isinstance(resources, dict):
             raise ValueError('Title and resource object required')
+        if lineage is not None and (not isinstance(lineage, str) or not lineage.strip() or len(lineage) > 200):
+            raise ValueError('Lineage must be a short text')
         for name, resource in resources.items():
             if not isinstance(resource, dict) or resource.get('recovery') not in ('logical', 'snapshot', 'unavailable'):
                 raise ValueError('Each resource needs logical, snapshot or unavailable recovery capability')
         sid = uuid.uuid4().hex
+        line = lineage or sid
         document = {'title': title, 'resources': resources}
         with self.store.db() as db:
-            db.execute('INSERT INTO sessions VALUES(?,?,?,?)', (sid, sid, None, encoded(document)))
-            self._event(db, {'id': sid, 'lineage': sid}, 'created', {'title': title})
+            db.execute('INSERT INTO sessions VALUES(?,?,?,?)', (sid, line, None, encoded(document)))
+            self._event(db, {'id': sid, 'lineage': line}, 'created', {'title': title})
         return sid
 
     def list(self):
@@ -80,6 +88,11 @@ class Sessions:
                     'effects': self._effects(db, row['lineage']),
                     'verifications': [self._decoded(r, ('detail',)) for r in db.execute('SELECT rowid AS seq, * FROM session_verifications WHERE lineage=? ORDER BY rowid', (row['lineage'],))],
                     'events': [dict(r) for r in db.execute('SELECT * FROM session_events WHERE lineage=? ORDER BY seq', (row['lineage'],))]}
+
+    def effects(self, sid):
+        """Lineage effects in insertion order, without events or verifications (fast path for the Gate)."""
+        with self.store.db() as db:
+            return self._effects(db, self._row(db, sid)['lineage'])
 
     def checkpoint(self, sid, label):
         cid = uuid.uuid4().hex
@@ -110,9 +123,15 @@ class Sessions:
             db.execute('BEGIN IMMEDIATE')
             self._event(db, self._row(db, sid), kind, detail)
 
-    def effect(self, sid, key, kind, status, detail, undo=None, probe=None, before=None, depends_on=None, inverse=None):
-        if not key or kind not in ('payment', 'message', 'booking', 'external', 'change') or status not in ('pending', 'unknown', 'completed', 'not_completed'):
+    def effect(self, sid, key, kind, status, detail, undo=None, probe=None, before=None, depends_on=None, inverse=None, meta=None):
+        if not key or kind not in ('payment', 'message', 'booking', 'external', 'change') or status not in STATUSES:
             raise ValueError('Invalid external action')
+        meta = meta or {}
+        unknown = set(meta) - set(META_COLUMNS)
+        if unknown:
+            raise ValueError('Unknown effect fields: ' + ', '.join(sorted(unknown)))
+        def js(value):
+            return None if value is None else encoded(value)
         with self.store.db() as db:
             db.execute('BEGIN IMMEDIATE')
             row = self._row(db, sid)
@@ -120,13 +139,53 @@ class Sessions:
             if existing:
                 raise ValueError('Operation already recorded; reconcile its outcome before retrying')
             eid = uuid.uuid4().hex
-            def js(value):
-                return None if value is None else encoded(value)
             db.execute('INSERT INTO session_effects(id,lineage,operation_key,kind,status,detail,undo,probe,source,before,depends_on,inverse) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                        (eid, row['lineage'], key, kind, status, detail, js(undo), js(probe), probe['source'] if probe else None,
                         js(before), js(depends_on), inverse))
-            self._event(db, row, 'external_action', {'id': eid, 'kind': kind, 'status': status, 'detail': detail})
+            if meta:
+                cols = sorted(meta)
+                db.execute(f"UPDATE session_effects SET {', '.join(c + '=?' for c in cols)} WHERE id=?",
+                           [js(meta[c]) if c in JSON_COLUMNS else meta[c] for c in cols] + [eid])
+            extra = {'category': meta['category']} if meta.get('category') else {}
+            self._event(db, row, 'external_action', {'id': eid, 'kind': kind, 'status': status, 'detail': detail, **extra})
         return eid
+
+    def transition(self, sid, eid, allowed, status, kind, detail):
+        """Move an effect between statuses, only from the statuses given; records an event."""
+        if status not in STATUSES:
+            raise ValueError('Invalid status')
+        with self.store.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = self._row(db, sid)
+            effect = db.execute('SELECT status FROM session_effects WHERE id=? AND lineage=?', (eid, row['lineage'])).fetchone()
+            if not effect or effect['status'] not in allowed:
+                raise ValueError('This action is not ' + ' or '.join(a.replace('_', ' ') for a in allowed))
+            db.execute('UPDATE session_effects SET status=? WHERE id=?', (status, eid))
+            self._event(db, row, kind, {'id': eid, 'status': status, **detail})
+
+    def annotate(self, sid, eid, **fields):
+        bad = set(fields) - set(ANNOTATABLE)
+        if bad or not fields:
+            raise ValueError('Cannot annotate ' + ', '.join(sorted(bad) or ['nothing']))
+        cols = sorted(fields)
+        with self.store.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = self._row(db, sid)
+            if not db.execute('SELECT 1 FROM session_effects WHERE id=? AND lineage=?', (eid, row['lineage'])).fetchone():
+                raise ValueError('Action not found')
+            db.execute(f"UPDATE session_effects SET {', '.join(c + '=?' for c in cols)} WHERE id=?",
+                       [(None if fields[c] is None else encoded(fields[c])) if c in JSON_COLUMNS else fields[c] for c in cols] + [eid])
+
+    def cancel_held(self, evidence):
+        """Startup: a send held when Time Machine stopped is never released."""
+        with self.store.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            rows = db.execute("SELECT id, lineage FROM session_effects WHERE status='held'").fetchall()
+            for r in rows:
+                db.execute("UPDATE session_effects SET status='not_completed' WHERE id=?", (r['id'],))
+                db.execute('INSERT INTO session_events(lineage,session,kind,detail,created) VALUES(?,?,?,?,?)',
+                           (r['lineage'], r['lineage'], 'cancelled', encoded({'id': r['id'], 'evidence': evidence}), self.store.now()))
+            return len(rows)
 
     def observe(self, sid, eid, after, changed, inverse=None):
         """Store the after-state and the classified changed keys the probe saw."""
@@ -214,8 +273,9 @@ class Sessions:
         since = self._since(db, row['lineage'], cid)
         warnings = []
         for e in effects:
-            if e['status'] in ('pending', 'unknown'):
-                warnings.append(f"{e['kind']}: {e['detail']}. Outcome uncertain; verify with the service before resuming.")
+            if e['status'] in UNRESOLVED:
+                warnings.append(f"{e['kind']}: {e['detail']}. Outcome uncertain; verify with the service before resuming."
+                                if e['status'] != 'held' else f"{e['kind']}: {e['detail']}. Held before release; cancel it first.")
             elif e['status'] != 'completed' or e['id'] not in since:
                 continue   # rewind only reverses actions taken after the checkpoint
             elif classify(e) in ('reversible', 'conditional'):
@@ -235,7 +295,7 @@ class Sessions:
                 warnings.append(name + ': historical observation only; live state cannot be restored by this adapter.')
         plan = {'session': sid, 'checkpoint': cid, 'revision': revision, 'resources': resources,
                 'effects': effects, 'warnings': warnings,
-                'blocked': any(e['status'] in ('pending', 'unknown') for e in effects)}
+                'blocked': any(e['status'] in UNRESOLVED for e in effects)}
         plan['receipt'] = hashlib.sha256(encoded(plan).encode()).hexdigest()
         return plan
 
