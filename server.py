@@ -87,7 +87,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path=='/api/session/update': engine.update(b['session'],b['resources']); return self.send(200,{'ok':True})
                 if path=='/api/session/effect': return self.send(200,{'id':engine.effect(b['session'],b['key'],b['kind'],b['status'],b['detail'])})
                 if path=='/api/session/reconcile': engine.reconcile(b['session'],b['effect'],b['status'],b['evidence']); return self.send(200,{'ok':True})
-                if path=='/api/session/rewind': return self.send(200,{'id':workspace.rewind(b['session'],b['checkpoint'],b['receipt'],b.get('acknowledge'))})
+                if path=='/api/session/rewind': return self.send(200,workspace.rewind(b['session'],b['checkpoint'],b['receipt'],b.get('acknowledge')))
                 if path=='/api/session/start': return self.send(200,{'id':workspace.start(b['title'])})
                 if path=='/api/session/task': return self.send(200,{'id':workspace.start_task(b['title'],b['computer'])})
                 if path=='/api/session/do': return self.send(200,{'id':workspace.do(b['session'],b['description'],b['actions'],b.get('undo'),b.get('kind','change'),b.get('key'))})

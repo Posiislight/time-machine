@@ -3,7 +3,6 @@
 Every step runs through SessionRunner, so each one leaves a snapshot to rewind to and any
 real-world action is written to the ledger before it is attempted.
 """
-import json
 import os
 import re
 import threading
@@ -14,6 +13,7 @@ from live import Live
 from recorder import Recorder
 from sandboxes import SandboxAdapter, Sandboxes
 from session_runner import SessionRunner, rewind_and_restore
+from undo import Undo
 
 KINDS = ('payment', 'message', 'booking', 'external', 'change')
 COMPUTER = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z')
@@ -162,20 +162,20 @@ class Workspace:
         for part in segments(recipe['actions']):   # short calls: one long batch can time out mid-way
             Live().batch(recipe['computer'], part)
 
-    def undo_recorded(self, sid):
-        """Run the undo recipe of every completed action that has one. Returns what was undone."""
-        undone = []
-        for e in self.sessions.state(sid)['effects']:
-            if e['status'] != 'completed' or not e.get('undo'):
-                continue
-            try:
-                self.run_recipe(json.loads(e['undo']))
-            except Exception as error:
-                self.sessions.record(sid, 'undo_failed', {'id': e['id'], 'error': str(error)})
-                raise
-            self.sessions.mark_undone(sid, e['id'], 'Ran the recorded undo steps on the computer.')
-            undone.append(e['detail'])
-        return undone
+    def _undo(self):
+        return Undo(self.sessions, self.probes, self.run_recipe)
+
+    def preview_undo(self, sid, eid):
+        with self.lock:
+            return self._undo().preview(sid, eid)
+
+    def undo(self, sid, eid, receipt, acknowledge):
+        """Undo one action and everything that depends on it, in the live world; no branch is made."""
+        with self.lock:
+            result = self._undo().run(sid, eid, receipt, acknowledge)
+            detail = next(e['detail'] for e in self.sessions.state(sid)['effects'] if e['id'] == eid)
+            self.sessions.checkpoint(sid, 'After undoing ' + detail)
+            return result
 
     def end(self, sid):
         with self.lock:
@@ -189,9 +189,9 @@ class Workspace:
             current = (machine or {}).get('state', {}).get('sandbox') or 'sbx-restore'
             adapters = {'machine': SandboxAdapter(self.client(), current)}
             branch = rewind_and_restore(self.sessions, sid, checkpoint, receipt, acknowledge, adapters)
-            self.undo_recorded(branch)
+            undone = self._undo().run_all(branch, self.sessions.effects_since(sid, checkpoint))
             if machine:
                 label = next((c['label'] for c in self.sessions.state(sid)['checkpoints'] if c['id'] == checkpoint), 'snapshot')
                 self._runner(branch, self.sessions.state(branch)['document']['resources']['machine']['state']['sandbox']) \
                     .checkpoint('Restored from "' + label + '"')
-            return branch
+            return {'id': branch, 'undo': undone}

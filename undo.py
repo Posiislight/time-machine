@@ -1,0 +1,196 @@
+"""Selective undo: classify effects, find what depends on them, and reverse them with checks.
+
+Every reversal re-reads the outside system first (drift), applies the inverse, then re-reads and
+compares with the recorded before-state. Only a full match marks an effect undone.
+"""
+import hashlib
+import json
+
+from probes import SOURCE_TIER, evidence
+from sessions import encoded
+
+LEGACY = 'Ran the recorded undo steps on the computer.'
+
+
+def tier_of(effect):
+    if effect.get('source'):
+        return SOURCE_TIER[effect['source']]
+    return 'manual' if effect['status'] in ('completed', 'not_completed', 'undone') else 'none'
+
+
+def _inverse(effect):
+    # rows recorded before inverses existed carry only an undo recipe
+    return effect.get('inverse') or ('recipe' if effect.get('undo') else None)
+
+
+def classify(effect):
+    inverse, tier = _inverse(effect), tier_of(effect)
+    if effect['status'] in ('pending', 'unknown'):
+        return 'unresolved'
+    if effect['kind'] in ('message', 'payment'):
+        return 'irreversible'
+    if effect.get('probe') and not effect.get('changed'):
+        return 'read-only'
+    if inverse == 'restore' and tier == 'service':
+        return 'reversible'
+    if inverse in ('restore_conditional', 'recipe') or (tier == 'page' and inverse):
+        return 'conditional'
+    return 'irreversible'
+
+
+def _keys(effect, *roles):
+    return [k for k, role in sorted((effect.get('changed') or {}).items()) if role in roles]
+
+
+def edges(effects):
+    live = sorted((e for e in effects if e['status'] != 'not_completed'), key=lambda e: e['seq'])
+    out = []
+    for i, later in enumerate(live):
+        state, declared = set(_keys(later, 'state')), later.get('depends_on') or []
+        out += [(earlier['id'], later['id']) for earlier in live[:i]
+                if state & set(_keys(earlier, 'state')) or earlier['operation_key'] in declared]
+    return out
+
+
+def closure(effects, target_id):
+    members, pairs = {target_id}, edges(effects)
+    grown = True
+    while grown:
+        grown = False
+        for earlier, later in pairs:
+            if earlier in members and later not in members:
+                members.add(later)
+                grown = True
+    return sorted((e for e in effects if e['id'] in members), key=lambda e: -e['seq'])
+
+
+class Undo:
+    def __init__(self, sessions, adapters, run_recipe):
+        self.sessions, self.adapters, self.run_recipe = sessions, adapters, run_recipe
+
+    def _adapter(self, effect):
+        adapter = self.adapters.get(effect['source'])
+        if adapter is None:
+            raise ValueError('No probe adapter for ' + effect['source'])
+        return adapter
+
+    def _drift(self, adapter, effect, current):
+        return adapter.matches(effect.get('after') or {}, current, _keys(effect, 'state'))
+
+    def preview(self, sid, eid):
+        state = self.sessions.state(sid)
+        target = next((e for e in state['effects'] if e['id'] == eid), None)
+        if not target:
+            raise ValueError('Action not found in this session')
+        if target['status'] == 'undone':
+            raise ValueError('This action is already undone')
+        if target['status'] == 'not_completed':
+            raise ValueError('This action never happened')
+        reasons = {'read-only': ['Nothing to undo'], 'irreversible': ["This action can't be undone"]}.get(classify(target), [])
+        rows, order, kept = [], [], []
+        for e in closure(state['effects'], eid):
+            cls, current, drift = classify(e), None, []
+            if cls == 'unresolved':
+                reasons.append(f"{e['detail']}: outcome uncertain. Reconcile it first.")
+            if e.get('probe') and e['status'] == 'completed':
+                adapter = self._adapter(e)
+                try:
+                    current = adapter.read(e['probe'].get('target'))
+                except Exception as error:   # unreadable means drift can't be ruled out
+                    reasons.append(f"{e['detail']}: could not read {e['source']} ({error})")
+                else:
+                    drift = [d for d in self._drift(adapter, e, current) if not d['ok']]
+                if drift:
+                    reasons.append(f"{e['detail']}: changed since it was recorded")
+            if e['status'] != 'undone' and cls in ('reversible', 'conditional'):
+                order.append(e['id'])
+            elif cls == 'irreversible':
+                kept.append(e['id'])
+            rows.append({'id': e['id'], 'seq': e['seq'], 'detail': e['detail'], 'kind': e['kind'], 'status': e['status'],
+                         'class': cls, 'tier': tier_of(e), 'source': e.get('source'), 'changed': e.get('changed'),
+                         'before': e.get('before'), 'after': e.get('after'), 'current': current, 'drift': drift})
+        plan = {'session': sid, 'target': eid, 'effects': rows, 'order': order, 'kept': kept,
+                'blocked': bool(reasons), 'reasons': reasons, 'revision': state['events'][-1]['seq']}
+        plan['receipt'] = hashlib.sha256(encoded(plan).encode()).hexdigest()
+        return plan
+
+    def run(self, sid, eid, receipt, acknowledge):
+        plan = self.preview(sid, eid)
+        if receipt != plan['receipt']:
+            raise ValueError('Session changed. Review a fresh undo preview.')
+        if plan['blocked']:
+            raise ValueError('Undo blocked. ' + ' '.join(plan['reasons']))
+        if acknowledge is not True:
+            raise ValueError('Review and acknowledge undo consequences first')
+        for k in plan['kept']:
+            self.sessions.record(sid, 'kept', {'id': k})
+        effects = {e['id']: e for e in self.sessions.state(sid)['effects']}
+        return self._walk(sid, [effects[i] for i in plan['order']], plan['kept'])
+
+    def run_all(self, sid, effects):
+        """Rewind's walk: every reversible or conditional completed effect, newest first; never raises on a stop."""
+        newest = sorted(effects, key=lambda e: -e['seq'])
+        todo = [e for e in newest if e['status'] == 'completed' and classify(e) in ('reversible', 'conditional')]
+        return self._walk(sid, todo, [e['id'] for e in newest if classify(e) == 'irreversible'])
+
+    def _walk(self, sid, todo, kept):
+        result = {'undone': [], 'kept': kept, 'verifications': [], 'stopped': None}
+        for e in todo:
+            reason = self._reverse(sid, e, result)
+            if reason:
+                result['stopped'] = {'effect': e['id'], 'reason': reason}
+                break
+        return result
+
+    def _apply(self, sid, e, step):
+        try:
+            return step()
+        except Exception as error:
+            self.sessions.record(sid, 'undo_failed', {'id': e['id'], 'error': str(error)})
+            raise
+
+    def _reverse(self, sid, e, result):
+        def verify(source, tier, outcome, detail):
+            result['verifications'].append(self.sessions.verify(sid, e['id'], source, tier, outcome, detail))
+        if not e.get('probe'):   # legacy recipe: nothing to read, so nothing is checked
+            self._apply(sid, e, lambda: self.run_recipe(json.loads(e['undo'])))
+            self.sessions.mark_undone(sid, e['id'], LEGACY)
+            verify(None, 'none', 'not_checked', [])
+            result['undone'].append(e['id'])
+            return None
+        adapter, source, tier, target = self._adapter(e), e['source'], tier_of(e), e['probe'].get('target')
+        before = e.get('before') or {}
+
+        def failed(error):
+            verify(source, tier, 'not_checked', [])
+            self.sessions.record(sid, 'undo_failed', {'id': e['id'], 'error': str(error)})
+            return 'read_failed'
+        try:
+            current = adapter.read(target)
+        except Exception as error:
+            return failed(error)
+        drift = self._drift(adapter, e, current)
+        if not all(d['ok'] for d in drift):
+            verify(source, tier, 'drift', drift)
+            self.sessions.record(sid, 'undo_drift', {'id': e['id'], 'keys': [d['key'] for d in drift if not d['ok']]})
+            return 'drift'
+        if _inverse(e) == 'recipe':
+            self._apply(sid, e, lambda: self.run_recipe(json.loads(e['undo'])))
+        else:   # None marks a key that did not exist before
+            self._apply(sid, e, lambda: adapter.restore(target, {k: before.get(k) for k in _keys(e, 'state')}, current))
+        try:
+            actual = adapter.read(target)
+        except Exception as error:
+            return failed(error)
+        detail = adapter.matches(before, actual, _keys(e, 'state', 'derived'))
+        if not detail:   # zero keys compared proves nothing
+            verify(source, tier, 'not_checked', [])
+            return None
+        if all(d['ok'] for d in detail):
+            verify(source, tier, 'match', detail)
+            self.sessions.mark_undone(sid, e['id'], evidence(source, detail))
+            result['undone'].append(e['id'])
+            return None
+        verify(source, tier, 'mismatch', detail)
+        self.sessions.record(sid, 'undo_mismatch', {'id': e['id'], 'keys': [d['key'] for d in detail if not d['ok']]})
+        return 'mismatch'
