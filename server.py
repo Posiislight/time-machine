@@ -59,7 +59,7 @@ def runtime():
             proxy=mcp_proxy.McpProxy(gate,sessions,agent_side,native,conn['trusted'],seen,pats,cont)
             undo_engine=undo_rules.Undo(sessions,adapters,Workspace(sessions).run_recipe)
             ai=ai_planner.AiPlanner(model=conn['ai_model']) if os.environ.get('OPENROUTER_API_KEY') else None
-            planner=planner_mod.Planner(sessions,adapters,proxy.tool_meta,pats,ai)
+            planner=planner_mod.Planner(sessions,adapters,proxy.tool_meta,pats,ai,native,conn['trusted'])
             executor=executor_mod.Executor(sessions,gate,planner,undo_engine,own,native,pats,cont)
             _runtime={'conn':conn,'sessions':sessions,'gate':gate,'proxy':proxy,'own':own,'adapters':adapters,'native':native,'observed':seen,'undo':undo_engine,'planner':planner,'executor':executor,'patterns':pats,'continuation':cont}
         return _runtime

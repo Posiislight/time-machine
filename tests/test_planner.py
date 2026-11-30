@@ -15,7 +15,11 @@ TOOLS = {
     'delete_contact': {'inputSchema': {'type': 'object', 'properties': {'contact_id': {'type': 'string'}}, 'required': ['contact_id']}},
     'update_deal': {'inputSchema': {'type': 'object', 'properties': {'deal_id': {'type': 'string'}, 'stage': {'type': 'string'}}, 'required': ['deal_id']}},
     'frobnicate': {'inputSchema': {'type': 'object'}},
+    'delete_thing': {'inputSchema': {'type': 'object'}},
+    'get_contact': {'inputSchema': {'type': 'object'}, 'annotations': {'readOnlyHint': True}},
+    'read_file': {'inputSchema': {'type': 'object'}},
 }
+NATIVE = {'crm': {'read_file': {'category': 'read'}}}
 
 
 class PlannerTests(unittest.TestCase):
@@ -113,8 +117,8 @@ class PlannerTests(unittest.TestCase):
         eid = self.mcp_effect('f', 'frobnicate', {})
         self.assertEqual(self.planner.plan(self.sid, effects=[eid])['receipt'], self.planner.plan(self.sid, effects=[eid])['receipt'])
 
-    def planner_with(self, patterns=None, ai=None):
-        return Planner(self.s, {'store': self.probe}, tools=lambda server: TOOLS if server == 'crm' else {}, patterns=patterns, ai=ai)
+    def planner_with(self, patterns=None, ai=None, native=None, trusted=()):
+        return Planner(self.s, {'store': self.probe}, lambda server: TOOLS if server == 'crm' else {}, patterns, ai, native, trusted)
 
     def pattern(self, trusted, **over):
         found = {'id': 'p1', 'tool': 'delete_contact', 'args': {'contact_id': '{{response.id}}'}, 'check': None,
@@ -134,6 +138,36 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual((step['source'], step['pattern_id'], step['needs_approval']), ('pattern', 'p1', True))
         step = self.planner_with(self.pattern(True)).plan(self.sid, effects=[eid])['steps'][0]
         self.assertEqual((step['source'], step['needs_approval']), ('pattern', False))
+
+    def test_trusted_pattern_with_check_but_no_before_needs_approval(self):
+        eid = self.mcp_effect('c', 'create_contact', {'name': 'Ada'}, response={'id': 'c9'})
+        checked = self.pattern(True, check={'tool': 'read_file', 'args': {}})
+        step = self.planner_with(checked, native=NATIVE).plan(self.sid, effects=[eid])['steps'][0]
+        self.assertIsNotNone(step['check'])
+        self.assertTrue(step['needs_approval'])
+        eid = self.mcp_effect('d', 'create_contact', {'name': 'Bo'}, response={'id': 'c8'}, before={'x': 1})
+        step = self.planner_with(checked, native=NATIVE).plan(self.sid, effects=[eid])['steps'][0]
+        self.assertFalse(step['needs_approval'])
+
+    def test_check_that_is_not_a_known_read_is_dropped(self):
+        eid = self.mcp_effect('c', 'create_contact', {'name': 'Ada'}, response={'id': 'c9'}, before={'x': 1})
+        p = self.pattern(True, check={'tool': 'delete_thing', 'args': {}})
+        step = self.planner_with(p, native=NATIVE, trusted=('crm',)).plan(self.sid, effects=[eid])['steps'][0]
+        self.assertEqual((step['source'], step['check'], step['best_outcome']), ('pattern', None, 'Reported successful'))
+        self.assertIn('verification step dropped: delete_thing is not a known read', step['note'])
+        p = self.pattern(True, check={'tool': 'get_contact', 'args': {}})   # readOnlyHint but the server is not trusted
+        step = self.planner_with(p).plan(self.sid, effects=[eid])['steps'][0]
+        self.assertIsNone(step['check'])
+
+    def test_check_on_native_read_or_trusted_read_only_tool_is_kept(self):
+        eid = self.mcp_effect('c', 'create_contact', {'name': 'Ada'}, response={'id': 'c9'}, before={'x': 1})
+        step = self.planner_with(self.pattern(True, check={'tool': 'read_file', 'args': {}}), native=NATIVE).plan(
+            self.sid, effects=[eid])['steps'][0]
+        self.assertEqual(step['check'], {'server': 'crm', 'tool': 'read_file', 'args': {}})
+        step = self.planner_with(self.pattern(True, check={'tool': 'get_contact', 'args': {}}), trusted=('crm',)).plan(
+            self.sid, effects=[eid])['steps'][0]
+        self.assertEqual(step['check'], {'server': 'crm', 'tool': 'get_contact', 'args': {}})
+        self.assertNotIn('dropped', step['note'] or '')
 
     def test_blind_rule_applies_even_when_trusted(self):
         eid = self.mcp_effect('c', 'create_contact', {'name': 'Ada'}, response={'id': 'c9'})

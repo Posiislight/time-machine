@@ -57,6 +57,20 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body['result']['serverInfo']['name'], 'time-machine')
 
+    def test_runtime_planner_knows_native_reads_and_trusted_servers(self):
+        import tempfile as tf
+        conn_dir = tf.TemporaryDirectory(); self.addCleanup(conn_dir.cleanup)
+        path = Path(conn_dir.name) / 'connections.json'
+        path.write_text(json.dumps({'upstreams': {'maritime': {'url': 'http://127.0.0.1:9/mcp'}}, 'trusted': ['crm']}), encoding='utf-8')
+        server.reset_runtime()
+        try:   # nothing is contacted: clients are only built
+            with patch.object(server, 'CONNECTIONS', path):
+                rt = server.runtime()
+                self.assertIs(rt['planner'].native, rt['native'])
+                self.assertIn('read_file', rt['planner'].native['maritime'])
+                self.assertEqual(rt['planner'].trusted, ('crm',))
+        finally:
+            server.reset_runtime()
     def test_recovery_plan_and_run_routes(self):
         pc=patch.object(server,'CONNECTIONS',Path(self.temp.name)/'no-connections.json');pc.start();self.addCleanup(pc.stop)
         p=FakeProbe(world={'store:a':1})

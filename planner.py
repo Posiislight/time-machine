@@ -1,6 +1,7 @@
 """Recovery planner: built when a rewind or undo is asked for, from the best available source."""
 import hashlib
 
+import classifier
 import inference
 import templates
 import undo
@@ -26,10 +27,11 @@ WHY = {'pattern': 'saved from an earlier approved recovery', 'inferred': 'inferr
 
 
 class Planner:
-    def __init__(self, sessions, adapters, tools=None, patterns=None, ai=None):
+    def __init__(self, sessions, adapters, tools=None, patterns=None, ai=None, native=None, trusted=()):
         self.sessions, self.adapters = sessions, adapters
         self.tools = tools or (lambda server: {})
         self.patterns, self.ai = patterns, ai
+        self.native, self.trusted = native or {}, tuple(trusted or ())
 
     def affected(self, sid, checkpoint=None, effects=None):
         everything = self.sessions.effects(sid)
@@ -118,6 +120,11 @@ class Planner:
         for named in (found['tool'], check and check['tool']):
             if named and named not in tools:
                 return unsupported(f'{source} recovery rejected: the tool {named} is not offered by this server')
+        dropped = None
+        if check and classifier.classify(e['server'], check['tool'], check['args'], tools.get(check['tool']),
+                                         self.native, None, self.trusted)['category'] != 'read':
+            # the check runs outside the Gate, so it must be a known read; otherwise the step goes unverified
+            check, dropped = None, f"verification step dropped: {found['check']['tool']} is not a known read"
         problems = templates.validate(found['args'], (tools.get(found['tool']) or {}).get('inputSchema'))
         if check:
             problems += templates.validate(check['args'], (tools.get(check['tool']) or {}).get('inputSchema'))
@@ -133,8 +140,10 @@ class Planner:
             return unsupported('The earlier content was too large to keep')
         trusted = source == 'pattern' and self.patterns.trusted(found, e.get('server_version'))
         blind = not e.get('before') and not rendered_check   # nothing to detect a conflict with
+        note = '; '.join(n for n in (found.get('rationale'), dropped) if n) or None
         return {**base, 'source': source, 'call': call, 'check': rendered_check,
                 'template': {'tool': found['tool'], 'args': found['args'], 'check': check},
-                'pattern_id': found.get('id') if source == 'pattern' else None, 'note': found.get('rationale'),
-                'needs_approval': not trusted or blind, 'best_outcome': CONFIRMED if rendered_check else REPORTED,
+                'pattern_id': found.get('id') if source == 'pattern' else None, 'note': note,
+                # a check alone cannot detect a conflict: unattended only with a recorded before-state
+                'needs_approval': not trusted or blind or not e.get('before'), 'best_outcome': CONFIRMED if rendered_check else REPORTED,
                 'preconditions': [] if trusted else [f'Approve this step: it was {WHY[source]}']}
