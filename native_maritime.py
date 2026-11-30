@@ -7,7 +7,8 @@ import probes
 ROOTS = ('/data/', '/home/desk/')
 TOO_LARGE = '[too large to keep]'
 MAX_FILE = 200_000
-MISSING = re.compile(r'not found|no such file|does not exist|ENOENT', re.I)
+# Only file-not-found wording: "computer not found" must raise, never record the file as absent (undo would delete it).
+MISSING = re.compile(r'no such file|\bENOENT\b|\bfile\b[^\n]*\bnot found\b|\b(?:file|path) does not exist\b', re.I)
 IDENTITY = ('computer_id', 'user_id')   # copied from the agent's call onto Time Machine's own reads and writes
 
 

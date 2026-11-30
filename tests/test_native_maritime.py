@@ -143,6 +143,20 @@ class FileProbeTests(unittest.TestCase):
         p.restore({'path': '/data/a', 'identity': {'path': '/etc/passwd', 'content': 'evil'}}, {'file:/data/a': 'old'}, {})
         self.assertEqual(client.calls[-1], ('write_file', {'path': '/data/a', 'content': 'old'}))
 
+    def test_only_file_not_found_means_missing(self):
+        class Says:
+            def __init__(self, text):
+                self.text = text
+
+            def call_tool(self, name, args):
+                return {'content': [{'type': 'text', 'text': self.text}], 'isError': True}
+        for text in ('Error: No such file or directory', 'ENOENT: open /data/a', 'file /data/a not found',
+                     'File does not exist', 'path does not exist'):
+            self.assertEqual(nm.FileProbe(Says(text)).read({'path': '/data/a'}), {'file:/data/a': None}, text)
+        for text in ('computer not found', 'user does not exist', 'session not found'):
+            with self.assertRaises(ValueError, msg=text):
+                nm.FileProbe(Says(text)).read({'path': '/data/a'})
+
     def test_paths_outside_roots_are_refused(self):
         for bad in ('/etc/passwd', '/data/../etc/passwd', 'data/a'):
             with self.assertRaises(ValueError):
