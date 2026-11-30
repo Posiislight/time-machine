@@ -48,6 +48,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{padding:.4rem;border-bottom:1
 class Handler(BaseHTTPRequestHandler):
     model = None
     token = ''
+    timeout = 10
 
     def log_message(self, *a):
         pass
@@ -84,7 +85,7 @@ class Handler(BaseHTTPRequestHandler):
     def json_body(self):
         try:
             d = json.loads(self.body() or 'null')
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             raise ValueError('Body must be JSON')
         if not isinstance(d, dict):
             raise ValueError('Body must be a JSON object')
@@ -172,6 +173,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def make_server(model, token, host='0.0.0.0', port=int(os.environ.get('PORT', 8080))):
+    if not token:
+        raise ValueError('Admin token must not be empty')
     h = type('StoreHandler', (Handler,), {'model': model, 'token': token})
     return ThreadingHTTPServer((host, port), h)
 

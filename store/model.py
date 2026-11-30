@@ -51,7 +51,7 @@ class Store:
             return self._cart(self._load())
 
     def set_qty(self, item_id, qty):
-        if item_id not in ITEMS:
+        if not isinstance(item_id, str) or item_id not in ITEMS:
             raise ValueError('Unknown item')
         if type(qty) is not int or not 0 <= qty <= MAX_QTY:
             raise ValueError(f'Quantity must be a whole number from 0 to {MAX_QTY}')
@@ -61,7 +61,7 @@ class Store:
             self._save(s)
 
     def set_shipping(self, method):
-        if method not in SHIPPING:
+        if not isinstance(method, str) or method not in SHIPPING:
             raise ValueError('Unknown shipping method')
         with self.lock:
             s = self._load()
@@ -69,7 +69,7 @@ class Store:
             self._save(s)
 
     def set_address(self, name):
-        if name not in ADDRESSES:
+        if not isinstance(name, str) or name not in ADDRESSES:
             raise ValueError('Unknown address')
         with self.lock:
             s = self._load()

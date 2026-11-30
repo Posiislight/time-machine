@@ -97,6 +97,22 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.req('PUT', '/api/cart/shipping', raw='[1]')[0].status, 400)
         self.assertEqual(self.api('GET', '/api/nothing')[0], 404)
 
+    def test_non_string_values_and_deep_nesting_are_400(self):
+        for path, key in (('/api/cart/shipping', 'method'), ('/api/cart/address', 'name')):
+            for v in ([1], {'a': 1}, 5, None):
+                self.assertEqual(self.api('PUT', path, {key: v})[0], 400, (path, v))
+        for path, key in (('/api/cart/coupon', 'code'), ('/api/cart/pay', 'card')):
+            self.assertEqual(self.api('POST', path, {key: [1]})[0], 400)
+        self.assertEqual(self.api('PATCH', '/api/cart/items/paper', {'qty': [1]})[0], 400)
+        self.assertEqual(self.req('PUT', '/api/cart/shipping', raw='[' * 50000)[0].status, 400)
+        self.assertEqual(self.shop('/shop/shipping', {}).status, 303)
+
+    def test_empty_token_refused_and_stalled_body_times_out(self):
+        with self.assertRaises(ValueError):
+            make_server(self.model, '', '127.0.0.1', 0)
+        from store.app import Handler
+        self.assertLessEqual(Handler.timeout, 10)
+
     def test_body_size_cap(self):
         self.assertEqual(self.req('PUT', '/api/cart/shipping', headers={'Content-Length': '200000'})[0].status, 400)
         self.assertEqual(self.req('PUT', '/api/cart/shipping', headers={'Content-Length': '-5'})[0].status, 400)
