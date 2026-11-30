@@ -62,4 +62,10 @@ def registry():
     if url and token:
         from store_probe import StoreProbe   # lazy: store_probe imports this module
         adapters['store'] = StoreProbe(url, token)
+    cid, secret, refresh = (os.environ.get(k, '').strip() for k in ('GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN'))
+    if cid and secret and refresh:
+        import google_api   # lazy: google_api imports this module
+        auth = google_api.GoogleAuth(cid, secret, refresh)   # one shared token cache; no network until first use
+        for name, cls in (('gmail', 'GmailProbe'),):
+            adapters[name] = getattr(google_api, cls)(auth)
     return adapters
