@@ -65,13 +65,15 @@ class GateTests(unittest.TestCase):
 
     def test_write_failure_refuses(self):
         with mock.patch.object(self.s, 'effect', side_effect=sqlite3.OperationalError('disk I/O error')):
-            d = self.gate.begin(self.sid, action('update'))
+            with self.assertLogs('gate', level='ERROR'):
+                d = self.gate.begin(self.sid, action('update'))
         self.assertEqual(d['decision'], 'refuse')
         self.assertIn('Time Machine unavailable', d['reason'])
 
     def test_failed_probe_read_refuses_and_writes_nothing(self):
         self.probe.fail_reads = 1
-        d = self.gate.begin(self.sid, action('update'), probe={'source': 'store', 'target': {}})
+        with self.assertLogs('gate', level='ERROR'):
+            d = self.gate.begin(self.sid, action('update'), probe={'source': 'store', 'target': {}})
         self.assertEqual(d['decision'], 'refuse')
         self.assertEqual(self.s.effects(self.sid), [])
 
@@ -131,6 +133,34 @@ class GateTests(unittest.TestCase):
         self.assertEqual((statuses[first['effect']], statuses[run['effect']]), ('not_completed', 'pending'))
         self.gate.settle(self.sid, run['effect'], ok())
         self.assertEqual(self.gate.begin(self.sid, pay)['decision'], 'require_approval')   # passes once
+
+    def test_failed_probe_on_approved_retry_keeps_ticket(self):
+        pay = action('financial', 'pay', {'amount': 5})
+        probe = {'source': 'store', 'target': {}}
+        first = self.gate.begin(self.sid, pay, probe=probe)
+        self.gate.approve(self.sid, first['effect'], 'approve')
+        events = len(self.s.state(self.sid)['events'])
+        self.probe.fail_reads = 1
+        with self.assertLogs('gate', level='ERROR'):
+            d = self.gate.begin(self.sid, pay, probe=probe)
+        self.assertEqual(d['decision'], 'refuse')
+        ticket = self.s.effects(self.sid)[0]
+        self.assertEqual((ticket['status'], ticket['approval']), ('awaiting_approval', 'approved'))
+        self.assertEqual(len(self.s.effects(self.sid)), 1)
+        self.assertEqual(len(self.s.state(self.sid)['events']), events)
+        self.assertEqual(self.gate.begin(self.sid, pay, probe=probe)['decision'], 'allow')
+
+    def test_bookkeeping_failure_closes_the_recorded_effect(self):
+        with mock.patch.object(self.s, 'annotate', side_effect=sqlite3.OperationalError('disk I/O error')):
+            with self.assertLogs('gate', level='ERROR'):
+                d = self.gate.begin(self.sid, action('send', 'send_email'))
+        self.assertEqual(d['decision'], 'refuse')
+        self.assertEqual(self.only()['status'], 'not_completed')
+
+    def test_malformed_action_is_refused(self):
+        with self.assertLogs('gate', level='ERROR'):
+            d = self.gate.begin(self.sid, {})
+        self.assertEqual(d['decision'], 'refuse')
 
     def test_deny(self):
         eid = self.gate.begin(self.sid, action('financial', 'pay'))['effect']

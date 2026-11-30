@@ -1,5 +1,6 @@
 """The Gate: every tool call passes here before and after it runs. Execution plane: no dashboard imports."""
 import json
+import logging
 import threading
 import time
 from collections import Counter
@@ -8,6 +9,8 @@ import policy
 import probes
 from actions import redact
 from recorder import Recorder
+
+log = logging.getLogger(__name__)
 
 KIND = {'send': 'message', 'financial': 'payment', 'unknown': 'external', 'composite': 'external'}
 META = ('category', 'channel', 'server', 'tool', 'server_version', 'args_redacted', 'args_hash', 'resources',
@@ -57,13 +60,14 @@ class Gate:
         return found
 
     def begin(self, sid, action, probe=None):
-        if action['category'] == 'read' and action.get('channel') != 'recovery':
+        if action.get('category') == 'read' and action.get('channel') != 'recovery':
             self.reads[sid] += 1
             return {'decision': 'allow', 'effect': None}
         with self.lock:
             try:
                 return self._begin(sid, action, probe)
             except Exception as error:   # fail closed: nothing is forwarded without its intent on record
+                log.exception('Gate.begin failed')
                 return {'decision': 'refuse', 'effect': None, 'reason': f'Time Machine unavailable: {error}'}
 
     def _key(self, action, effects):
@@ -96,24 +100,32 @@ class Gate:
             eid = self.sessions.effect(sid, self._key(action, effects), kind_of(action['category']), 'awaiting_approval',
                                        describe(action), meta=meta)
             return {**decision, 'effect': eid}
-        if ticket:
-            self.sessions.transition(sid, ticket['id'], ('awaiting_approval',), 'not_completed', 'approval_used',
-                                     {'evidence': 'Approved; recorded again as the action that ran'})
         status = 'held' if decision['decision'] == 'stage' else 'pending'
         before = self._before(action, probe)
         eid = self.recorder.begin(sid, self._key(action, effects), kind_of(action['category']), describe(action), probe,
                                   status=status, meta=meta, before=before)
-        if before is not None and not probe:
-            self.sessions.record(sid, 'observed_before', {'id': eid, 'note': 'Before-state taken from an earlier read, not a fresh probe'})
-        if self.observed and action.get('resources'):
-            self.observed.invalidate(action['server'], action['resources'])
-        if decision.get('flag'):
-            self.sessions.record(sid, 'unknown_tool', {'server': action['server'], 'tool': action['tool']})
-        out = {**decision, 'effect': eid}
-        if status == 'held':
-            out['until'] = self.clock() + decision['seconds']
-            self.sessions.annotate(sid, eid, hold_until=out['until'])
-        return out
+        try:
+            if ticket:
+                self.sessions.transition(sid, ticket['id'], ('awaiting_approval',), 'not_completed', 'approval_used',
+                                         {'evidence': 'Approved; recorded again as the action that ran'})
+            if before is not None and not probe:
+                self.sessions.record(sid, 'observed_before', {'id': eid, 'note': 'Before-state taken from an earlier read, not a fresh probe'})
+            if self.observed and action.get('resources'):
+                self.observed.invalidate(action['server'], action['resources'])
+            if decision.get('flag'):
+                self.sessions.record(sid, 'unknown_tool', {'server': action['server'], 'tool': action['tool']})
+            out = {**decision, 'effect': eid}
+            if status == 'held':
+                out['until'] = self.clock() + decision['seconds']
+                self.sessions.annotate(sid, eid, hold_until=out['until'])
+            return out
+        except Exception:
+            try:
+                self.sessions.transition(sid, eid, ('pending', 'held'), 'not_completed', 'not_forwarded',
+                                         {'evidence': 'Not forwarded: Time Machine failed after recording the action'})
+            except Exception:
+                log.exception('Could not close effect %s after a failed begin', eid)
+            raise
 
     def settle(self, sid, eid, result=None, error=None):
         effect = self.effect(sid, eid)
