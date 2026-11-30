@@ -34,6 +34,26 @@ class TemplateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'redacted'):
             templates.render({'s': '{{args.secret}}'}, templates.context(EFFECT))
 
+    def test_truncated_value_cannot_be_rendered(self):
+        effect = {'response': {'body': 'abcdef…[truncated 12 bytes]'}}
+        with self.assertRaisesRegex(ValueError, 'truncated'):
+            templates.render({'b': '{{response.body}}'}, templates.context(effect))
+
+    def test_nested_truncated_value_cannot_be_rendered(self):
+        effect = {'response': {'items': [{'text': 'x'}, {'text': 'abc…[truncated 12 bytes]'}]},
+                  'before': {'msg:1:labels': ['INBOX', 'abc…[truncated 12 bytes]']}}
+        ctx = templates.context(effect)
+        with self.assertRaisesRegex(ValueError, 'truncated'):
+            templates.render({'i': '{{response.items}}'}, ctx)
+        with self.assertRaisesRegex(ValueError, 'truncated'):
+            templates.render({'l': '{{before.msg:1:labels}}'}, ctx)
+
+    def test_array_item_enums_are_valid(self):
+        schema = {'properties': {'labels': {'type': 'array', 'items': {'enum': ['INBOX', 'SPAM']}}}}
+        self.assertEqual(templates.validate({'labels': ['INBOX']}, schema), [])
+        problems = templates.validate({'labels': ['OTHER']}, schema)
+        self.assertTrue(any('not recorded' in p for p in problems))
+
 
 if __name__ == '__main__':
     unittest.main()

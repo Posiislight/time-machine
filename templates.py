@@ -1,8 +1,9 @@
 """Recovery templates: argument values may only point at recorded data. No code, no invented literals."""
 import re
 
+from actions import REDACTED
+
 REF = re.compile(r'^\{\{(?:(args|response)\.([^{}]+)|(before|after)\.([^{}]+)|(added|removed))\}\}$')
-REDACTED = '[redacted]'
 
 
 def is_ref(value):
@@ -30,7 +31,8 @@ def validate(args, schema=None):
         if props and name not in props:
             problems.append(f'Unknown argument {name}')
             continue
-        enum = (props.get(name) or {}).get('enum') or []
+        prop = props.get(name) or {}
+        enum = (prop.get('enum') or []) + ((prop.get('items') or {}).get('enum') or [])
         for leaf in _leaves(value):
             if not (is_ref(leaf) or (isinstance(leaf, str) and leaf in enum)):
                 problems.append(f'Argument {name} has a value that was not recorded: {leaf!r}')
