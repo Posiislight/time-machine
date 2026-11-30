@@ -48,6 +48,25 @@ class McpClientTests(unittest.TestCase):
             with self.assertRaises(ConnectionRefusedError):
                 McpClient('http://127.0.0.1:9/mcp').initialize()
 
+    def _reply(self, body):
+        return McpClient('http://x/mcp', request=lambda *a: (200, {'content-type': 'application/json'}, body))
+
+    def test_non_object_reply_is_mcp_error(self):
+        with self.assertRaises(McpError):
+            self._reply(b'[1, 2]').initialize()
+
+    def test_non_object_error_is_mcp_error(self):
+        with self.assertRaisesRegex(McpError, 'boom'):
+            self._reply(b'{"jsonrpc":"2.0","id":1,"error":"boom"}').initialize()
+
+    def test_mismatched_id_is_mcp_error(self):
+        with self.assertRaisesRegex(McpError, 'no result'):
+            self._reply(b'{"jsonrpc":"2.0","id":99,"result":{}}').initialize()
+
+    def test_missing_result_is_mcp_error(self):
+        with self.assertRaisesRegex(McpError, 'no result'):
+            self._reply(b'{"jsonrpc":"2.0","id":1}').initialize()
+
     def test_name_resolution_failure_is_oserror(self):
         with mock.patch('urllib.request.urlopen',
                         side_effect=urllib.error.URLError('name resolution failed')):

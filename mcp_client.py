@@ -62,9 +62,16 @@ class McpClient:
             msg = parse_sse(raw, mid) if rh.get('content-type', '').startswith('text/event-stream') else json.loads(raw)
         except ValueError:
             raise McpError('Upstream MCP returned an unreadable response') from None
+        if not isinstance(msg, dict):
+            raise McpError('Upstream MCP returned an unreadable response')
         if msg.get('error'):
-            raise McpError(str(msg['error'].get('message') or 'Upstream MCP error'))
-        return msg.get('result') or {}
+            err = msg['error']
+            if isinstance(err, dict):
+                raise McpError(str(err.get('message') or 'Upstream MCP error'))
+            raise McpError(str(err))
+        if msg.get('id') != mid or 'result' not in msg:
+            raise McpError('Upstream MCP returned no result')
+        return msg['result'] or {}
 
     def initialize(self):
         result = self._rpc('initialize', {'protocolVersion': PROTOCOL, 'capabilities': {},
