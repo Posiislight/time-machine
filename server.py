@@ -11,6 +11,7 @@ from live import Live
 from workspace import Workspace
 import undo as undo_rules
 import executor as executor_mod, planner as planner_mod
+import ai_planner
 import patterns as patterns_mod
 import connections, mcp_client, mcp_proxy, native_maritime, probes
 from gate import Gate
@@ -55,7 +56,8 @@ def runtime():
             pats=patterns_mod.Patterns(store)
             proxy=mcp_proxy.McpProxy(gate,sessions,agent_side,native,conn['trusted'],seen,pats)
             undo_engine=undo_rules.Undo(sessions,adapters,Workspace(sessions).run_recipe)
-            planner=planner_mod.Planner(sessions,adapters,proxy.tool_meta,pats)
+            ai=ai_planner.AiPlanner(model=conn['ai_model']) if os.environ.get('OPENROUTER_API_KEY') else None
+            planner=planner_mod.Planner(sessions,adapters,proxy.tool_meta,pats,ai)
             executor=executor_mod.Executor(sessions,gate,planner,undo_engine,own,native,pats)
             _runtime={'conn':conn,'sessions':sessions,'gate':gate,'proxy':proxy,'own':own,'adapters':adapters,'native':native,'observed':seen,'undo':undo_engine,'planner':planner,'executor':executor,'patterns':pats}
         return _runtime
