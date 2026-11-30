@@ -145,6 +145,18 @@ class Executor:
         return state, evidence
 
     def _learn(self, effect, step, state):
-        """Recovery patterns (Task 12) learn from outcomes; without a pattern store this does nothing."""
         if not self.patterns:
             return
+        restored = state in outcomes.RESTORED
+        if step['source'] == 'pattern' and step.get('pattern_id'):
+            self.patterns.record(step['pattern_id'], ok=restored, confirmed=state == outcomes.CONFIRMED)
+        elif step['source'] in ('inferred', 'ai') and restored and step.get('template'):
+            tools = self.planner.tools(effect['server'])
+            check = step['template'].get('check')
+            try:
+                self.patterns.save(effect['server'], effect['tool'], effect.get('server_version'), effect.get('category') or 'unknown',
+                                   step['template'], source='approved', confirmed=state == outcomes.CONFIRMED,
+                                   schema=(tools.get(step['template']['tool']) or {}).get('inputSchema'),
+                                   check_schema=(tools.get(check['tool']) or {}).get('inputSchema') if check else None)
+            except ValueError:
+                pass   # a template that fails validation is simply not learned

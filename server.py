@@ -11,6 +11,7 @@ from live import Live
 from workspace import Workspace
 import undo as undo_rules
 import executor as executor_mod, planner as planner_mod
+import patterns as patterns_mod
 import connections, mcp_client, mcp_proxy, native_maritime, probes
 from gate import Gate
 from observed import ObservedStore
@@ -51,11 +52,12 @@ def runtime():
                 adapters['maritime_file']=native_maritime.FileProbe(own['maritime']); native.update(native_maritime.table('maritime'))
             sessions=Sessions(store); seen=ObservedStore(store)
             gate=Gate(sessions,adapters,conn['policy'],seen,conn['observed_ttl'])
-            proxy=mcp_proxy.McpProxy(gate,sessions,agent_side,native,conn['trusted'],seen)
+            pats=patterns_mod.Patterns(store)
+            proxy=mcp_proxy.McpProxy(gate,sessions,agent_side,native,conn['trusted'],seen,pats)
             undo_engine=undo_rules.Undo(sessions,adapters,Workspace(sessions).run_recipe)
-            planner=planner_mod.Planner(sessions,adapters,proxy.tool_meta)
-            executor=executor_mod.Executor(sessions,gate,planner,undo_engine,own,native)
-            _runtime={'conn':conn,'sessions':sessions,'gate':gate,'proxy':proxy,'own':own,'adapters':adapters,'native':native,'observed':seen,'undo':undo_engine,'planner':planner,'executor':executor}
+            planner=planner_mod.Planner(sessions,adapters,proxy.tool_meta,pats)
+            executor=executor_mod.Executor(sessions,gate,planner,undo_engine,own,native,pats)
+            _runtime={'conn':conn,'sessions':sessions,'gate':gate,'proxy':proxy,'own':own,'adapters':adapters,'native':native,'observed':seen,'undo':undo_engine,'planner':planner,'executor':executor,'patterns':pats}
         return _runtime
 def reset_runtime():
     global _runtime
@@ -86,6 +88,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200,state)
             if u.path=='/api/rewind-preview': return self.send(200,Sessions(store).preview(q['session'][0],q['checkpoint'][0]))
             if u.path=='/api/file':return self.send(200,{'content':store.read(q['run'][0],q['path'][0])})
+            if u.path=='/api/patterns': return self.send(200,{'patterns':runtime()['patterns'].export()})
+            if u.path=='/api/patterns/export': return self.send(200,runtime()['patterns'].export())
+            if u.path=='/api/connections': return self.send(200,{'connections':connections.public(runtime()['conn'])})
             name={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/classic':'classic.html','/classic.js':'classic.js','/classic.css':'classic.css'}.get(u.path)
             if not name:return self.send(404,{'error':'Not found'})
             kind={'html':'text/html; charset=utf-8','js':'application/javascript','css':'text/css'}[name.split('.')[-1]]
@@ -126,6 +131,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/live/suggest': return self.send(200,Live().suggest(b['computer'],b['task']))
             if path=='/api/effect/approve': runtime()['gate'].approve(b['session'],b['effect'],b['decision']); return self.send(200,{'ok':True})
             if path=='/api/effect/cancel': runtime()['gate'].cancel(b['session'],b['effect']); return self.send(200,{'ok':True})
+            if path=='/api/patterns/import': return self.send(200,{'imported':runtime()['patterns'].import_(b['items'])})
             if path=='/api/recovery/plan': return self.send(200,runtime()['planner'].plan(b['session'],b.get('checkpoint'),b.get('effects')))
             if path=='/api/recovery/run': return self.send(200,runtime()['executor'].run(b['session'],b['receipt'],b.get('approvals') or [],b.get('checkpoint'),b.get('effects')))
             if path.startswith('/api/session/'):
