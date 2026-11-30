@@ -73,10 +73,25 @@ claude mcp add --transport http time-machine http://127.0.0.1:8765/mcp --header 
 
 What happens to each call:
 - **Reads** pass straight through.
-- **Sends** wait 20 s first; cancel them with `POST /api/effect/cancel`.
-- **Payments**, **exact repeats of irreversible actions**, and **actions on something with an uncertain outcome** return "Waiting for approval" until you `POST /api/effect/approve`.
+- **Sends** wait 20 s by default (`policy.hold_seconds` in `connections.json`) before they are forwarded; cancel them in that window.
+- **Payments**, **exact repeats of irreversible actions**, and **actions on something with an uncertain outcome** return "Waiting for approval" until you approve them.
 
-To undo, call `POST /api/recovery/plan`, review the steps (any step from inference or an AI model needs your approval), then `POST /api/recovery/run` with the receipt.
+The server answers only on 127.0.0.1:8765. Every POST (including `/mcp`) needs the `X-Local-Token` header; GETs are limited to local requests by Host check.
+
+| Method and path | Body or query | What it does |
+|---|---|---|
+| `POST /mcp` | MCP JSON-RPC | The proxy endpoint the agent connects to |
+| `POST /api/effect/approve` | `{session, effect, decision: "approve" or "deny"}` | Approve or deny an action that is waiting |
+| `POST /api/effect/cancel` | `{session, effect}` | Cancel a held send before it is forwarded |
+| `POST /api/recovery/plan` | `{session, checkpoint}` or `{session, effects}` | Build the recovery steps and a receipt |
+| `POST /api/recovery/run` | `{session, receipt, approvals?, checkpoint}` or `{..., effects}` | Run the planned steps; steps from inference or an AI model need their approval listed in `approvals` |
+| `GET /api/session/continuation` | `?id=<session>` | The summary note the agent receives after a recovery |
+| `GET /api/patterns` | none | Learned recovery patterns |
+| `GET /api/patterns/export` | none | Export the patterns |
+| `POST /api/patterns/import` | `{items}` | Import patterns |
+| `GET /api/connections` | none | Configured upstreams (without secrets) |
+
+To undo, call `/api/recovery/plan`, review the steps, then `/api/recovery/run` with the receipt.
 
 Each step ends in exactly one state:
 
@@ -135,7 +150,7 @@ agent / script ──► SessionRunner ──► resource adapters (Maritime com
 - Unverified: whether a restored sandbox resumes memory or only disk, snapshot limits and rate limits. Snapshots accumulate and may be billed until removed.
 - Reconciling an uncertain action *by hand* uses evidence the user supplies. Probed actions settle from a stored read instead.
 - The server is built for one person on one computer (loopback only, per-run token, one shared SQLite file). The local database is not encrypted; don't capture passwords or payment credentials into session state. Do not expose it on a public network.
-- 326 tests cover persistence, corruption rejection, path boundaries, the ledger, rewind rules, probes, selective undo, verification, the store and the HTTP layer, mostly against simulated transports. Live behaviour was verified by hand on a real Maritime computer and sandbox in November 2026. The browser extension has not been tested in Chrome.
+- 328 tests cover persistence, corruption rejection, path boundaries, the ledger, rewind rules, probes, selective undo, verification, the store and the HTTP layer, mostly against simulated transports. Live behaviour was verified by hand on a real Maritime computer and sandbox in November 2026. The browser extension has not been tested in Chrome.
 
 ## Proposal
 
