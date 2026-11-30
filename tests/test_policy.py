@@ -44,6 +44,16 @@ class PolicyTests(unittest.TestCase):
         d = policy.decide(act('financial'), [], {'spend_cap': 100})
         self.assertIn("can't be checked", d['reason'])
 
+    def test_spend_cap_counts_numeric_string_amounts(self):
+        spent = [eff('completed', 'financial', 'p1', args_redacted={'amount': '80'})]
+        d = policy.decide(act('financial', 'p2', args={'amount': '30'}), spent, {'spend_cap': 100}, approved=True)
+        self.assertEqual(d['decision'], 'refuse')
+
+    def test_non_numeric_string_amount_says_it_cannot_check(self):
+        d = policy.decide(act('financial', args={'amount': 'lots'}), [], {'spend_cap': 100})
+        self.assertEqual(d['decision'], 'require_approval')
+        self.assertIn("can't be checked", d['reason'])
+
     def test_send_limit(self):
         d = policy.decide(act('send', 'new'), [eff('completed', 'send', 'old')], {'max_sends': 1})
         self.assertEqual(d['decision'], 'require_approval')

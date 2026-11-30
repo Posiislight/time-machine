@@ -1,11 +1,24 @@
 """Policy: decide before a call runs. Pure: no I/O. Execution plane."""
+import math
+
 DEFAULTS = {'hold_seconds': 20, 'max_sends': 20, 'max_deletes': 50, 'spend_cap': None}
 DUPLICATE_SENSITIVE = ('send', 'financial', 'publish', 'unknown')
 HAPPENED = ('completed', 'pending', 'unknown', 'held')
 
 
 def _number(value):
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+    elif isinstance(value, str):
+        try:
+            number = float(value)
+        except ValueError:
+            return None
+    else:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def decide(action, effects, settings=None, approved=False):
