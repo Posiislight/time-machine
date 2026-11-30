@@ -65,6 +65,20 @@ class FileProbeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'too large'):
             nm.FileProbe(FakeClient({})).restore({'path': '/data/a'}, {'file:/data/a': nm.TOO_LARGE}, {})
 
+    def test_restore_without_recorded_state_is_refused(self):
+        client = FakeClient({'/data/a': 'new'})
+        with self.assertRaisesRegex(ValueError, 'No recorded earlier state'):
+            nm.FileProbe(client).restore({'path': '/data/a'}, {}, {})
+        self.assertEqual(client.calls, [])
+
+    def test_identity_cannot_override_path_or_content(self):
+        client = FakeClient({'/data/a': 'hello'})
+        p = nm.FileProbe(client)
+        p.read({'path': '/data/a', 'identity': {'path': '/etc/passwd', 'computer_id': 'c1'}})
+        self.assertEqual(client.calls[-1], ('read_file', {'path': '/data/a', 'computer_id': 'c1'}))
+        p.restore({'path': '/data/a', 'identity': {'path': '/etc/passwd', 'content': 'evil'}}, {'file:/data/a': 'old'}, {})
+        self.assertEqual(client.calls[-1], ('write_file', {'path': '/data/a', 'content': 'old'}))
+
     def test_paths_outside_roots_are_refused(self):
         for bad in ('/etc/passwd', '/data/../etc/passwd', 'data/a'):
             with self.assertRaises(ValueError):

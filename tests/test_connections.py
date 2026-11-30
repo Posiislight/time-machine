@@ -34,6 +34,18 @@ class ConnectionsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'https'):
             connections.load(self.path)
 
+    def test_url_rules(self):
+        ok = ['https://mcp.maritime.sh/mcp', 'http://127.0.0.1:8080/mcp']
+        bad = ['http://127.0.0.1.evil.example/mcp', 'http://127.0.0.1:80@attacker.example/mcp',
+               'https://user:pw@host.example/mcp', 'http://example.com/mcp']
+        for url in ok:
+            self.write({'upstreams': {'x': {'url': url}}})
+            connections.load(self.path)
+        for url in bad:
+            self.write({'upstreams': {'x': {'url': url}}})
+            with self.assertRaisesRegex(ValueError, 'url must be https'):
+                connections.load(self.path)
+
     def test_template_placeholders_must_be_replaced(self):
         self.assertTrue(connections.write_template(self.path))
         self.assertFalse(connections.write_template(self.path))

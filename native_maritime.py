@@ -23,6 +23,8 @@ def _text(result):
 
 
 def _identity(args):
+    if not isinstance(args, dict):
+        return {}
     return {k: args[k] for k in IDENTITY if k in args}
 
 
@@ -73,7 +75,7 @@ class FileProbe(probes.ProbeAdapter):
 
     def read(self, target):
         path = safe_path((target or {}).get('path'))
-        result = self.client.call_tool('read_file', {'path': path, **(target or {}).get('identity', {})})
+        result = self.client.call_tool('read_file', {'path': path, **_identity((target or {}).get('identity'))})
         text = _text(result)
         if result.get('isError'):
             if text and MISSING.search(text):
@@ -85,13 +87,18 @@ class FileProbe(probes.ProbeAdapter):
 
     def restore(self, target, before, current):
         path = safe_path(target.get('path'))
-        value, identity = before.get('file:' + path), target.get('identity', {})
+        key, identity = 'file:' + path, _identity(target.get('identity'))
+        if key not in before:
+            raise ValueError(f'No recorded earlier state for {path}')
+        value = before[key]
         if value == TOO_LARGE:
             raise ValueError("The file's earlier content was too large to keep")
         if value is None:
             call = ('run_shell', {'command': 'rm -f -- ' + shlex.quote(path), **identity})
-        else:
+        elif isinstance(value, str):
             call = ('write_file', {'path': path, 'content': value, **identity})
+        else:
+            raise ValueError(f'Recorded earlier state for {path} is not text')
         result = self.client.call_tool(*call)
         if result.get('isError'):
             raise ValueError(f'Maritime refused {call[0]}: {_text(result) or "error"}')
