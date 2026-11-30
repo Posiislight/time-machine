@@ -8,6 +8,9 @@ import json
 import uuid
 
 
+JSON_COLUMNS = ('probe', 'before', 'after', 'changed', 'depends_on')
+
+
 def encoded(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'))
 
@@ -21,11 +24,14 @@ class Sessions:
                 CREATE TABLE IF NOT EXISTS session_checkpoints(id TEXT PRIMARY KEY, session TEXT, label TEXT, document TEXT);
                 CREATE TABLE IF NOT EXISTS session_effects(id TEXT PRIMARY KEY, lineage TEXT, operation_key TEXT, kind TEXT, status TEXT, detail TEXT, UNIQUE(lineage, operation_key));
                 CREATE TABLE IF NOT EXISTS session_events(seq INTEGER PRIMARY KEY AUTOINCREMENT, lineage TEXT, session TEXT, kind TEXT, detail TEXT, created TEXT);
+                CREATE TABLE IF NOT EXISTS session_verifications(id TEXT PRIMARY KEY, lineage TEXT, effect TEXT, created TEXT, source TEXT, tier TEXT, result TEXT, detail TEXT);
             ''')
-            try:  # databases made before undo recipes existed
-                db.execute('ALTER TABLE session_effects ADD COLUMN undo TEXT')
-            except Exception:
-                pass
+            # databases made before undo recipes and probes existed
+            for column in ('undo', 'probe', 'source', 'before', 'after', 'changed', 'depends_on', 'inverse'):
+                try:
+                    db.execute(f'ALTER TABLE session_effects ADD COLUMN {column} TEXT')
+                except Exception:
+                    pass
 
     def _row(self, db, session):
         row = db.execute('SELECT * FROM sessions WHERE id=?', (session,)).fetchone()
@@ -36,6 +42,17 @@ class Sessions:
     def _event(self, db, row, kind, detail):
         db.execute('INSERT INTO session_events(lineage,session,kind,detail,created) VALUES(?,?,?,?,?)',
                    (row['lineage'], row['id'], kind, encoded(detail), self.store.now()))
+
+    @staticmethod
+    def _decoded(row, columns):
+        out = dict(row)
+        for column in columns:
+            if out.get(column) is not None:
+                out[column] = json.loads(out[column])
+        return out
+
+    def _effects(self, db, lineage):
+        return [self._decoded(r, JSON_COLUMNS) for r in db.execute('SELECT rowid AS seq, * FROM session_effects WHERE lineage=? ORDER BY rowid', (lineage,))]
 
     def create(self, title, resources):
         if not isinstance(title, str) or not title.strip() or not isinstance(resources, dict):
@@ -60,7 +77,8 @@ class Sessions:
             row = self._row(db, sid)
             return {**row, 'document': json.loads(row['document']),
                     'checkpoints': [dict(r) for r in db.execute('SELECT id,label FROM session_checkpoints WHERE session=?', (sid,))],
-                    'effects': [dict(r) for r in db.execute('SELECT * FROM session_effects WHERE lineage=?', (row['lineage'],))],
+                    'effects': self._effects(db, row['lineage']),
+                    'verifications': [self._decoded(r, ('detail',)) for r in db.execute('SELECT rowid AS seq, * FROM session_verifications WHERE lineage=? ORDER BY rowid', (row['lineage'],))],
                     'events': [dict(r) for r in db.execute('SELECT * FROM session_events WHERE lineage=? ORDER BY seq', (row['lineage'],))]}
 
     def checkpoint(self, sid, label):
@@ -92,7 +110,7 @@ class Sessions:
             db.execute('BEGIN IMMEDIATE')
             self._event(db, self._row(db, sid), kind, detail)
 
-    def effect(self, sid, key, kind, status, detail, undo=None):
+    def effect(self, sid, key, kind, status, detail, undo=None, probe=None, before=None, depends_on=None, inverse=None):
         if not key or kind not in ('payment', 'message', 'booking', 'external', 'change') or status not in ('pending', 'unknown', 'completed', 'not_completed'):
             raise ValueError('Invalid external action')
         with self.store.db() as db:
@@ -102,10 +120,58 @@ class Sessions:
             if existing:
                 raise ValueError('Operation already recorded; reconcile its outcome before retrying')
             eid = uuid.uuid4().hex
-            db.execute('INSERT INTO session_effects(id,lineage,operation_key,kind,status,detail,undo) VALUES(?,?,?,?,?,?,?)',
-                       (eid, row['lineage'], key, kind, status, detail, None if undo is None else encoded(undo)))
+            def js(value):
+                return None if value is None else encoded(value)
+            db.execute('INSERT INTO session_effects(id,lineage,operation_key,kind,status,detail,undo,probe,source,before,depends_on,inverse) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                       (eid, row['lineage'], key, kind, status, detail, js(undo), js(probe), probe['source'] if probe else None,
+                        js(before), js(depends_on), inverse))
             self._event(db, row, 'external_action', {'id': eid, 'kind': kind, 'status': status, 'detail': detail})
         return eid
+
+    def observe(self, sid, eid, after, changed, inverse=None):
+        """Store the after-state and the classified changed keys the probe saw."""
+        with self.store.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = self._row(db, sid)
+            if not db.execute('SELECT 1 FROM session_effects WHERE id=? AND lineage=?', (eid, row['lineage'])).fetchone():
+                raise ValueError('Action not found')
+            db.execute('UPDATE session_effects SET after=?, changed=? WHERE id=?', (encoded(after), encoded(changed), eid))
+            if inverse is not None:
+                db.execute('UPDATE session_effects SET inverse=? WHERE id=?', (inverse, eid))
+            self._event(db, row, 'observed', {'id': eid, 'changed': changed})
+
+    def mark_unknown(self, sid, eid, reason):
+        with self.store.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = self._row(db, sid)
+            effect = db.execute('SELECT * FROM session_effects WHERE id=? AND lineage=?', (eid, row['lineage'])).fetchone()
+            if not effect or effect['status'] != 'pending':
+                raise ValueError('Only pending actions can become unknown')
+            db.execute('UPDATE session_effects SET status=? WHERE id=?', ('unknown', eid))
+            self._event(db, row, 'unconfirmed', {'id': eid, 'reason': reason})
+
+    def verify(self, sid, eid, source, tier, result, detail):
+        vid = uuid.uuid4().hex
+        with self.store.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = self._row(db, sid)
+            if not db.execute('SELECT 1 FROM session_effects WHERE id=? AND lineage=?', (eid, row['lineage'])).fetchone():
+                raise ValueError('Action not found')
+            db.execute('INSERT INTO session_verifications(id,lineage,effect,created,source,tier,result,detail) VALUES(?,?,?,?,?,?,?,?)',
+                       (vid, row['lineage'], eid, self.store.now(), source, tier, result, encoded(detail)))
+            self._event(db, row, 'verified', {'id': eid, 'source': source, 'tier': tier, 'result': result})
+        return vid
+
+    def effects_since(self, sid, cid):
+        """Lineage effects recorded after the checkpoint, in insertion order."""
+        with self.store.db() as db:
+            row = self._row(db, sid)
+            if not db.execute('SELECT 1 FROM session_checkpoints WHERE id=? AND session=?', (cid, sid)).fetchone():
+                raise ValueError('Checkpoint does not belong to session')
+            events = db.execute('SELECT seq, kind, detail FROM session_events WHERE lineage=? AND kind IN (?,?)', (row['lineage'], 'checkpoint', 'external_action')).fetchall()
+            marker = next(e['seq'] for e in events if e['kind'] == 'checkpoint' and json.loads(e['detail'])['id'] == cid)
+            later = {json.loads(e['detail'])['id'] for e in events if e['kind'] == 'external_action' and e['seq'] > marker}
+            return [e for e in self._effects(db, row['lineage']) if e['id'] in later]
 
     def reconcile(self, sid, eid, status, evidence):
         if status not in ('completed', 'not_completed') or not isinstance(evidence, str) or not evidence.strip():
@@ -127,8 +193,8 @@ class Sessions:
             db.execute('BEGIN IMMEDIATE')
             row = self._row(db, sid)
             effect = db.execute('SELECT * FROM session_effects WHERE id=? AND lineage=?', (eid, row['lineage'])).fetchone()
-            if not effect or effect['status'] != 'completed' or not effect['undo']:
-                raise ValueError('Only completed actions with an undo recipe can be marked undone')
+            if not effect or effect['status'] != 'completed' or not (effect['undo'] or effect['inverse']):
+                raise ValueError('Only completed actions with an undo recipe or inverse can be marked undone')
             db.execute('UPDATE session_effects SET status=? WHERE id=?', ('undone', eid))
             self._event(db, row, 'undone', {'id': eid, 'evidence': evidence})
 
@@ -138,13 +204,13 @@ class Sessions:
         if not cp:
             raise ValueError('Checkpoint does not belong to session')
         document = json.loads(cp['document'])
-        effects = [dict(r) for r in db.execute('SELECT * FROM session_effects WHERE lineage=? ORDER BY id', (row['lineage'],))]
+        effects = self._effects(db, row['lineage'])
         revision = db.execute('SELECT MAX(seq) FROM session_events WHERE lineage=?', (row['lineage'],)).fetchone()[0]
         warnings = []
         for e in effects:
             if e['status'] in ('pending', 'unknown'):
                 warnings.append(f"{e['kind']}: {e['detail']}. Outcome uncertain; verify with the service before resuming.")
-            elif e['status'] == 'completed' and e.get('undo'):
+            elif e['status'] == 'completed' and (e.get('undo') or e.get('inverse')):
                 warnings.append(f"{e['kind']}: {e['detail']}. Rewind will undo this action.")
             elif e['status'] == 'completed':
                 warnings.append(f"{e['kind']}: {e['detail']}. Rewind cannot undo this action. It remains in the shared action ledger.")

@@ -52,6 +52,39 @@ class SessionTests(unittest.TestCase):
         other,_=self.demo()
         with self.assertRaises(ValueError):self.engine.preview(other,cp)
         with self.assertRaises(ValueError):self.engine.reconcile(other,self.engine.state(sid)['effects'][0]['id'],'completed','evidence')
+    def test_probed_effect_round_trips_before_after_and_changed(self):
+        sid=self.engine.create('t',{'agent':{'recovery':'logical','state':{}}})
+        probe={'source':'store','target':{'paths':['cart']}}
+        eid=self.engine.effect(sid,'k1','change','pending','Set qty',probe=probe,
+                               before={'store:cart:item:paper:qty':10},depends_on=['k0'],inverse='restore')
+        self.engine.observe(sid,eid,{'store:cart:item:paper:qty':100},{'store:cart:item:paper:qty':'state'})
+        e=self.engine.state(sid)['effects'][0]
+        self.assertEqual((e['source'],e['probe'],e['before'],e['after']),('store',probe,{'store:cart:item:paper:qty':10},{'store:cart:item:paper:qty':100}))
+        self.assertEqual((e['changed'],e['depends_on'],e['inverse']),({'store:cart:item:paper:qty':'state'},['k0'],'restore'))
+        self.assertIsInstance(e['seq'],int)
+    def test_legacy_effect_rows_decode_as_none(self):
+        sid,cp=self.demo()
+        e=self.engine.state(sid)['effects'][0]
+        self.assertEqual((e['probe'],e['before'],e['changed'],e['source']),(None,None,None,None))
+    def test_verifications_and_unknown_are_recorded(self):
+        sid=self.engine.create('t',{'agent':{'recovery':'logical','state':{}}})
+        eid=self.engine.effect(sid,'k1','change','pending','x')
+        self.engine.mark_unknown(sid,eid,'no change seen')
+        self.assertEqual(self.engine.state(sid)['effects'][0]['status'],'unknown')
+        self.engine.verify(sid,eid,'store','service','match',[{'key':'a','expected':1,'actual':1,'ok':True}])
+        v=self.engine.state(sid)['verifications'][0]
+        self.assertEqual((v['result'],v['tier'],v['detail'][0]['ok']),('match','service',True))
+    def test_effects_since_excludes_effects_before_the_checkpoint(self):
+        sid=self.engine.create('t',{'agent':{'recovery':'logical','state':{}}})
+        self.engine.effect(sid,'early','change','completed','early')
+        cp=self.engine.checkpoint(sid,'cp')
+        self.engine.effect(sid,'late','change','completed','late')
+        self.assertEqual([e['operation_key'] for e in self.engine.effects_since(sid,cp)],['late'])
+    def test_mark_undone_accepts_restore_inverse(self):
+        sid=self.engine.create('t',{'agent':{'recovery':'logical','state':{}}})
+        eid=self.engine.effect(sid,'k','change','completed','x',inverse='restore')
+        self.engine.mark_undone(sid,eid,'Confirmed by Northwind Supply: 1 of 1 values match')
+        self.assertEqual(self.engine.state(sid)['effects'][0]['status'],'undone')
 
 class RunnerTests(unittest.TestCase):
     setUp=SessionTests.setUp
