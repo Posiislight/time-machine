@@ -168,10 +168,14 @@ class Sessions:
             row = self._row(db, sid)
             if not db.execute('SELECT 1 FROM session_checkpoints WHERE id=? AND session=?', (cid, sid)).fetchone():
                 raise ValueError('Checkpoint does not belong to session')
-            events = db.execute('SELECT seq, kind, detail FROM session_events WHERE lineage=? AND kind IN (?,?)', (row['lineage'], 'checkpoint', 'external_action')).fetchall()
-            marker = next(e['seq'] for e in events if e['kind'] == 'checkpoint' and json.loads(e['detail'])['id'] == cid)
-            later = {json.loads(e['detail'])['id'] for e in events if e['kind'] == 'external_action' and e['seq'] > marker}
+            later = self._since(db, row['lineage'], cid)
             return [e for e in self._effects(db, row['lineage']) if e['id'] in later]
+
+    def _since(self, db, lineage, cid):
+        """Ids of the lineage's effects recorded after the checkpoint."""
+        events = db.execute('SELECT seq, kind, detail FROM session_events WHERE lineage=? AND kind IN (?,?)', (lineage, 'checkpoint', 'external_action')).fetchall()
+        marker = next(e['seq'] for e in events if e['kind'] == 'checkpoint' and json.loads(e['detail'])['id'] == cid)
+        return {json.loads(e['detail'])['id'] for e in events if e['kind'] == 'external_action' and e['seq'] > marker}
 
     def reconcile(self, sid, eid, status, evidence):
         if status not in ('completed', 'not_completed') or not isinstance(evidence, str) or not evidence.strip():
@@ -206,13 +210,17 @@ class Sessions:
         document = json.loads(cp['document'])
         effects = self._effects(db, row['lineage'])
         revision = db.execute('SELECT MAX(seq) FROM session_events WHERE lineage=?', (row['lineage'],)).fetchone()[0]
+        from undo import classify   # undo imports this module
+        since = self._since(db, row['lineage'], cid)
         warnings = []
         for e in effects:
             if e['status'] in ('pending', 'unknown'):
                 warnings.append(f"{e['kind']}: {e['detail']}. Outcome uncertain; verify with the service before resuming.")
-            elif e['status'] == 'completed' and (e.get('undo') or e.get('inverse')):
+            elif e['status'] != 'completed' or e['id'] not in since:
+                continue   # rewind only reverses actions taken after the checkpoint
+            elif classify(e) in ('reversible', 'conditional'):
                 warnings.append(f"{e['kind']}: {e['detail']}. Rewind will undo this action.")
-            elif e['status'] == 'completed':
+            elif classify(e) == 'irreversible':
                 warnings.append(f"{e['kind']}: {e['detail']}. Rewind cannot undo this action. It remains in the shared action ledger.")
         resources = []
         for name, value in document['resources'].items():

@@ -31,6 +31,8 @@ def classify(effect):
         return 'irreversible'
     if effect.get('probe') and not effect.get('changed'):
         return 'read-only'
+    if effect.get('probe') and not _keys(effect, 'state') and _keys(effect, 'append_only'):
+        return 'irreversible'   # only appended entries, which no service can take back
     if inverse == 'restore' and tier == 'service':
         return 'reversible'
     if inverse in ('restore_conditional', 'recipe') or (tier == 'page' and inverse):
@@ -125,19 +127,23 @@ class Undo:
             raise ValueError('Review and acknowledge undo consequences first')
         for k in plan['kept']:
             self.sessions.record(sid, 'kept', {'id': k})
-        effects = {e['id']: e for e in self.sessions.state(sid)['effects']}
-        return self._walk(sid, [effects[i] for i in plan['order']], plan['kept'])
+        lineage, members = self.sessions.state(sid)['effects'], {r['id'] for r in plan['effects']}
+        effects = {e['id']: e for e in lineage}
+        return self._walk(sid, [effects[i] for i in plan['order']], plan['kept'], [e for e in lineage if e['id'] not in members])
 
     def run_all(self, sid, effects):
         """Rewind's walk: every reversible or conditional completed effect, newest first; never raises on a stop."""
         newest = sorted(effects, key=lambda e: -e['seq'])
         todo = [e for e in newest if e['status'] == 'completed' and classify(e) in ('reversible', 'conditional')]
-        return self._walk(sid, todo, [e['id'] for e in newest if classify(e) == 'irreversible'])
+        members = {e['id'] for e in effects}
+        others = [e for e in self.sessions.state(sid)['effects'] if e['id'] not in members]
+        return self._walk(sid, todo, [e['id'] for e in newest if classify(e) == 'irreversible'], others)
 
-    def _walk(self, sid, todo, kept):
+    def _walk(self, sid, todo, kept, others):
+        """others: lineage effects outside the undo set, whose later changes to derived keys stay in place."""
         result = {'undone': [], 'kept': kept, 'verifications': [], 'stopped': None}
         for e in todo:
-            reason = self._reverse(sid, e, result)
+            reason = self._reverse(sid, e, result, others)
             if reason:
                 result['stopped'] = {'effect': e['id'], 'reason': reason}
                 break
@@ -150,7 +156,7 @@ class Undo:
             self.sessions.record(sid, 'undo_failed', {'id': e['id'], 'error': str(error)})
             raise
 
-    def _reverse(self, sid, e, result):
+    def _reverse(self, sid, e, result, others):
         def verify(source, tier, outcome, detail):
             result['verifications'].append(self.sessions.verify(sid, e['id'], source, tier, outcome, detail))
         if not e.get('probe'):   # legacy recipe: nothing to read, so nothing is checked
@@ -183,7 +189,9 @@ class Undo:
             actual = adapter.read(target)
         except Exception as error:
             return failed(error)
-        detail = adapter.matches(before, actual, _keys(e, 'state', 'derived'))
+        # skip derived keys a later action outside the undo set also moved: they can't return to their old value
+        contested = {k for x in others if x['seq'] > e['seq'] for k in (x.get('changed') or {})}
+        detail = adapter.matches(before, actual, _keys(e, 'state') + [k for k in _keys(e, 'derived') if k not in contested])
         if not detail:   # zero keys compared proves nothing
             verify(source, tier, 'not_checked', [])
             return None

@@ -109,7 +109,9 @@ class WorkspaceTests(unittest.TestCase):
             early = self.ws.do(sid, 'Archived 10 emails', [{'action': 'key', 'text': 'e'}], undo=[{'action': 'key', 'text': 'z'}])
             self.sessions.reconcile(sid, early, 'completed', 'Checked Gmail')
             cp = self.sessions.checkpoint(sid, 'After archiving')
-            result = self.ws.rewind(sid, cp, self.sessions.preview(sid, cp)['receipt'], True)
+            plan = self.sessions.preview(sid, cp)
+            self.assertFalse(any('Archived' in w for w in plan['warnings']))
+            result = self.ws.rewind(sid, cp, plan['receipt'], True)
         self.assertEqual(result['undo']['undone'], [])
         self.assertEqual(self.sessions.state(result['id'])['effects'][0]['status'], 'completed')
 

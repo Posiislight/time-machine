@@ -119,12 +119,39 @@ class UndoTests(unittest.TestCase):
         self.assertEqual(self.engine.state(self.sid)['verifications'][-1]['result'], 'not_checked')
 
     def test_zero_compared_keys_is_not_checked_and_not_undone(self):
-        note = self.record('note', {'store:outbox:1': 'Hello'})   # only append-only keys: nothing to compare
-        plan = self.engine_undo.preview(self.sid, note)
-        result = self.engine_undo.run(self.sid, note, plan['receipt'], True)
+        bump = self.record('bump', {'store:cart:total': 500})   # derived only
+        self.record('ship', {'store:cart:shipping': 'Next-day', 'store:cart:total': 600})   # later, outside the set
+        plan = self.engine_undo.preview(self.sid, bump)
+        result = self.engine_undo.run(self.sid, bump, plan['receipt'], True)
         self.assertEqual(result['undone'], [])
         self.assertEqual(self.engine.state(self.sid)['verifications'][-1]['result'], 'not_checked')
         self.assertEqual(self.effects()[0]['status'], 'completed')
+
+    def test_append_only_dependent_is_kept_not_silently_left(self):
+        addr = self.record('addr', {'store:cart:address': 'Warehouse B'})
+        note = self.record('note', {'store:outbox:1': 'Address changed'}, depends_on=['addr'])
+        plan = self.engine_undo.preview(self.sid, addr)
+        self.assertEqual((plan['order'], plan['kept']), ([addr], [note]))
+        self.assertEqual(next(r['class'] for r in plan['effects'] if r['id'] == note), 'irreversible')
+        with self.assertRaisesRegex(ValueError, 'acknowledge'):
+            self.engine_undo.run(self.sid, addr, plan['receipt'], False)
+        self.assertEqual(self.engine_undo.run(self.sid, addr, plan['receipt'], True)['undone'], [addr])
+        self.assertIn("This action can't be undone", self.engine_undo.preview(self.sid, note)['reasons'])
+
+    def test_derived_key_moved_by_a_later_independent_action_is_not_compared(self):
+        qty = self.record('qty', {'store:cart:item:paper:qty': 100, 'store:cart:total': 2000})
+        self.record('ship', {'store:cart:shipping': 'Next-day', 'store:cart:total': 2100})
+        world, original = self.probe.world, self.probe.restore
+        def recompute(target, before, current):   # the store recomputes its total from the cart
+            original(target, before, current)
+            world['store:cart:total'] = world['store:cart:item:paper:qty'] * 20 + (100 if world['store:cart:shipping'] == 'Next-day' else 0)
+        self.probe.restore = recompute
+        plan = self.engine_undo.preview(self.sid, qty)
+        result = self.engine_undo.run(self.sid, qty, plan['receipt'], True)
+        self.assertEqual((result['undone'], result['stopped']), ([qty], None))
+        v = self.engine.state(self.sid)['verifications'][-1]
+        self.assertEqual((v['result'], [d['key'] for d in v['detail']]), ('match', ['store:cart:item:paper:qty']))
+        self.assertEqual(self.effects()[0]['status'], 'undone')
 
     def test_unrelated_world_change_keeps_the_receipt_valid(self):
         qty = self.record('qty', {'store:cart:item:paper:qty': 100})
