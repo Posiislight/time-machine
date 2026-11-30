@@ -10,10 +10,21 @@ class Store:
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.local = threading.local()
+        self.anchor = None
         with self.db() as c:
             c.execute('PRAGMA journal_mode=WAL')
             c.executescript('''CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,title TEXT,status TEXT,parent TEXT,created TEXT,messages TEXT);
 CREATE TABLE IF NOT EXISTS checkpoints(id TEXT PRIMARY KEY,run_id TEXT,label TEXT,created TEXT);''')
+    def open_anchor(self):
+        """Keep the database open on one idle connection so closing a per-call connection never checkpoints the WAL."""
+        with self.lock:
+            if self.anchor is None:
+                self.anchor = sqlite3.connect(self.root/'state.sqlite3', check_same_thread=False)
+                self.anchor.execute('SELECT count(*) FROM sqlite_master').fetchall()   # attaches the WAL so later closes are not the last
+    def close(self):
+        with self.lock:
+            if self.anchor is not None:
+                self.anchor.close(); self.anchor = None
     @contextmanager
     def reuse(self):
         """Share one connection across db() calls on this thread; each db() block still commits or rolls back by itself."""

@@ -42,6 +42,7 @@ def runtime():
     with _runtime_lock:
         if _runtime is None:
             conn=connections.load(CONNECTIONS)
+            store.open_anchor()
             def clients(): return {n:mcp_client.McpClient(u['url'],u.get('headers')) for n,u in conn['upstreams'].items()}
             agent_side,own=clients(),clients()   # Time Machine's own sessions are never the agent's
             adapters=probes.registry(); native={}
@@ -54,7 +55,7 @@ def runtime():
         return _runtime
 def reset_runtime():
     global _runtime
-    with _runtime_lock: _runtime=None
+    with _runtime_lock: store.close(); _runtime=None
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
     def send(self,status,value,kind='application/json',headers=None):

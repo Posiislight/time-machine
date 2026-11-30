@@ -33,6 +33,15 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(sqlite3.ProgrammingError): a.execute('SELECT 1')
         with self.s.db() as e: self.assertEqual([r[0] for r in e.execute('SELECT x FROM t')],[1])
         self.assertIsNot(e, a)
+    def test_anchor_keeps_reuse_working_and_close_releases_the_file(self):
+        self.s.open_anchor(); self.s.open_anchor()
+        with self.s.db() as c: c.execute('CREATE TABLE IF NOT EXISTS t(x)')
+        with self.s.reuse():
+            with self.s.db() as c: c.execute('INSERT INTO t VALUES (7)')
+        self.s.close(); self.s.close()
+        with self.s.db() as c: self.assertEqual([r[0] for r in c.execute('SELECT x FROM t')],[7])
+        self.tmp.cleanup()
+        self.assertFalse(Path(self.tmp.name).exists())
     def test_rejects_paths_outside_workspace(self):
         r = self.s.create('Test','Test')
         for path in ['../secret', '/etc/passwd', 'C:\\secret', '..\\secret']:

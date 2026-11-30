@@ -48,9 +48,12 @@ class HTTPTests(unittest.TestCase):
         conn_dir = tf.TemporaryDirectory(); self.addCleanup(conn_dir.cleanup)
         path = Path(conn_dir.name) / 'connections.json'
         path.write_text(json.dumps({'upstreams': {'fake': {'url': fake.url}}}), encoding='utf-8')
-        server.reset_runtime(); self.addCleanup(server.reset_runtime)
-        with patch.object(server, 'CONNECTIONS', path):
-            status, body = self.request('/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}})
+        server.reset_runtime()
+        try:   # reset closes the anchor connection, which must happen before tearDown removes the temp dir
+            with patch.object(server, 'CONNECTIONS', path):
+                status, body = self.request('/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}})
+        finally:
+            server.reset_runtime()
         self.assertEqual(status, 200)
         self.assertEqual(body['result']['serverInfo']['name'], 'time-machine')
 
