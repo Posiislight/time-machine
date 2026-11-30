@@ -1,5 +1,6 @@
 """Before/after probes: read an outside system's state so effects can be checked and undone."""
 import json
+import os
 
 SOURCE_TIER = {'gmail': 'service', 'calendar': 'service', 'sheets': 'service', 'store': 'service', 'page': 'page'}
 SOURCE_LABEL = {'gmail': 'Google Gmail', 'calendar': 'Google Calendar', 'sheets': 'Google Sheets', 'store': 'Northwind Supply', 'page': 'the page'}
@@ -56,4 +57,9 @@ class ProbeAdapter:
 
 
 def registry():
-    return {}
+    adapters = {}
+    url, token = os.environ.get('STORE_URL', '').strip(), os.environ.get('STORE_ADMIN_TOKEN', '').strip()
+    if url and token:
+        from store_probe import StoreProbe   # lazy: store_probe imports this module
+        adapters['store'] = StoreProbe(url, token)
+    return adapters
