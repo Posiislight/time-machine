@@ -18,16 +18,17 @@ class Recorder:
             raise ValueError('No probe adapter for ' + probe['source'])
         return adapter
 
-    def begin(self, sid, key, kind, description, probe=None, depends_on=None, undo=None):
-        before, inverse = None, None
+    def begin(self, sid, key, kind, description, probe=None, depends_on=None, undo=None, status='pending', meta=None, before=None):
+        inverse = None
         if probe:
             adapter = self._adapter(probe)
-            before = probes.check_size(adapter.read(probe.get('target')))   # a failed read dispatches nothing
+            if before is None:   # a fresh observed value may stand in for this read (gate.py)
+                before = probes.check_size(adapter.read(probe.get('target')))   # a failed read dispatches nothing
             if probes.SOURCE_TIER[probe['source']] == 'service':
                 inverse = 'restore'
         if undo:
             inverse = 'recipe'
-        return self.sessions.effect(sid, key, kind, 'pending', description, undo, probe, before, depends_on, inverse)
+        return self.sessions.effect(sid, key, kind, status, description, undo, probe, before, depends_on, inverse, meta=meta)
 
     def _effect(self, sid, eid):
         effect = next((e for e in self.sessions.state(sid)['effects'] if e['id'] == eid), None)
