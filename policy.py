@@ -1,0 +1,48 @@
+"""Policy: decide before a call runs. Pure: no I/O. Execution plane."""
+DEFAULTS = {'hold_seconds': 20, 'max_sends': 20, 'max_deletes': 50, 'spend_cap': None}
+DUPLICATE_SENSITIVE = ('send', 'financial', 'publish', 'unknown')
+HAPPENED = ('completed', 'pending', 'unknown', 'held')
+
+
+def _number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def decide(action, effects, settings=None, approved=False):
+    s = {**DEFAULTS, **(settings or {})}
+    category = action['category']
+    if category == 'read':
+        return {'decision': 'allow', 'flag': False}
+    if action.get('channel') == 'recovery' and category in ('send', 'financial'):
+        return {'decision': 'refuse', 'reason': 'A recovery step may not send a message or move money'}
+    reasons = []
+    resources = set(action.get('resources') or [])
+    if resources and any(e['status'] in ('pending', 'unknown') and resources & set(e.get('resources') or [])
+                         for e in effects):
+        reasons.append('An earlier action on the same resource has an uncertain outcome')
+    if category in DUPLICATE_SENSITIVE and any(
+            e.get('args_hash') == action['args_hash'] and e['status'] in HAPPENED
+            and e.get('category') in DUPLICATE_SENSITIVE for e in effects):
+        reasons.append('This exact action already happened')
+    if category == 'financial':
+        cap, amount = s['spend_cap'], _number(action['args'].get('amount'))
+        if cap is not None and amount is not None:
+            spent = sum(_number((e.get('args_redacted') or {}).get('amount')) or 0 for e in effects
+                        if e.get('category') == 'financial' and e['status'] in HAPPENED)
+            if spent + amount > cap:
+                return {'decision': 'refuse', 'reason': f'This would pass the spend cap of {cap} for this session'}
+        note = " The spend cap can't be checked: no amount was given." if cap is not None and amount is None else ''
+        reasons.append('Payments always need approval.' + note)
+    counted = {'send': ('max_sends', 'Send'), 'delete': ('max_deletes', 'Delete')}
+    if category in counted:
+        limit, label = counted[category]
+        done = sum(1 for e in effects if e.get('category') == category and e['status'] in HAPPENED)
+        if done >= s[limit]:
+            reasons.append(f'{label} limit of {s[limit]} for this session reached')
+    if reasons and not approved:
+        return {'decision': 'require_approval', 'reason': ' '.join(reasons)}
+    if category == 'send':
+        return {'decision': 'stage', 'seconds': s['hold_seconds']}
+    first = category == 'unknown' and not any(
+        e.get('server') == action['server'] and e.get('tool') == action['tool'] for e in effects)
+    return {'decision': 'allow', 'flag': first}
