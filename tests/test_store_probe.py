@@ -55,8 +55,7 @@ class StoreProbeTests(unittest.TestCase):
         after = self.probe.read({'paths': ['cart', 'outbox']})
         self.assertEqual(after['store:cart:item:paper:qty'], 10)
         self.assertEqual(after['store:cart:address'], 'HQ')
-        # the store itself emails on every address change, so restoring adds one; the original is never removed
-        self.assertEqual(sorted(k for k in after if k.startswith('store:outbox:')), ['store:outbox:1', 'store:outbox:2'])
+        self.assertEqual([k for k in after if k.startswith('store:outbox:')], ['store:outbox:1'])
         self.assertEqual(after['store:outbox:1'], 'Delivery address changed to Warehouse B')
 
     def test_errors_and_registry(self):
@@ -104,8 +103,8 @@ class StoreProbeTests(unittest.TestCase):
         current = self.api('GET', '/api/cart')
         self.assertEqual(next(i['qty'] for i in current['items'] if i['id'] == 'paper'), 10)
         self.assertEqual((current['address'], current['shipping']), ('HQ', 'Next-day'))
-        outbox = self.api('GET', '/api/outbox')   # the original email stays; the store's own notice for the restored address is the second
-        self.assertEqual([(m['id'], m['subject']) for m in outbox], [(1, 'Delivery address changed to Warehouse B'), (2, 'Delivery address changed to HQ')])
+        outbox = self.api('GET', '/api/outbox')   # only the original email; the restore sent nothing
+        self.assertEqual([(m['id'], m['subject']) for m in outbox], [(1, 'Delivery address changed to Warehouse B')])
         checks = sessions.state(sid)['verifications']
         self.assertEqual(len(checks), 2)
         self.assertTrue(all(v['tier'] == 'service' and v['result'] == 'match' for v in checks))

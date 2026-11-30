@@ -111,7 +111,10 @@ class Handler(BaseHTTPRequestHandler):
         elif (method, path) == ('PUT', '/api/cart/shipping'):
             m.set_shipping(self.json_body().get('method'))
         elif (method, path) == ('PUT', '/api/cart/address'):
-            m.set_address(self.json_body().get('name'))
+            b = self.json_body()
+            if not isinstance(b.get('notify', True), bool):
+                raise ValueError('notify must be true or false')
+            m.set_address(b.get('name'), b.get('notify', True))
         elif (method, path) == ('POST', '/api/cart/coupon'):
             m.apply_coupon(self.json_body().get('code'))
         elif (method, path) == ('POST', '/api/cart/pay'):

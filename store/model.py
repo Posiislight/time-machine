@@ -68,13 +68,14 @@ class Store:
             s['shipping'] = method
             self._save(s)
 
-    def set_address(self, name):
+    def set_address(self, name, notify=True):
         if not isinstance(name, str) or name not in ADDRESSES:
             raise ValueError('Unknown address')
         with self.lock:
             s = self._load()
             s['address'] = name
-            s['outbox'].append({'id': len(s['outbox']) + 1, 'to': NOTIFY_TO, 'subject': f'Delivery address changed to {name}'})
+            if notify:
+                s['outbox'].append({'id': len(s['outbox']) + 1, 'to': NOTIFY_TO, 'subject': f'Delivery address changed to {name}'})
             self._save(s)
 
     def apply_coupon(self, code):

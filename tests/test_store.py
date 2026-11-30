@@ -56,6 +56,12 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(c['subtotal'], 625.0)
         self.assertEqual(c['total'], round(625.0 * 0.85 + 8.0, 2))
 
+    def test_address_notify_flag(self):
+        self.assertEqual(self.api('PUT', '/api/cart/address', {'name': 'Warehouse B', 'notify': False})[0], 200)
+        self.assertEqual(self.api('GET', '/api/outbox')[1], [])
+        self.assertEqual(self.api('PUT', '/api/cart/address', {'name': 'HQ', 'notify': 'no'})[0], 400)
+        self.assertEqual(self.api('GET', '/api/cart')[1]['address'], 'Warehouse B')
+
     def test_address_change_appends_outbox_entry(self):
         self.assertEqual(self.api('PUT', '/api/cart/address', {'name': 'Warehouse B'})[0], 200)
         _, ob = self.api('GET', '/api/outbox')

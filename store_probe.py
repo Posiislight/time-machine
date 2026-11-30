@@ -69,7 +69,7 @@ class StoreProbe(probes.ProbeAdapter):
             elif key == 'store:cart:shipping':
                 calls.append(('PUT', '/api/cart/shipping', {'method': value}))
             elif key == 'store:cart:address':
-                calls.append(('PUT', '/api/cart/address', {'name': value}))
+                calls.append(('PUT', '/api/cart/address', {'name': value, 'notify': False}))
             elif key == 'store:cart:coupon':
                 calls.append(('POST', '/api/cart/coupon', {'code': value}))
             # derived totals and the outbox are never written
