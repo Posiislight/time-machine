@@ -50,21 +50,28 @@ function demoNav() {
 function customTask(configured) {
   const input = h('input', { type: 'text', placeholder: 'Describe what the agent should do — e.g. “add three monitors to a cart on northwind-supply.com”', 'aria-label': 'Task for a live agent', disabled: !configured });
   const error = h('span', { class: 'inline-error' });
+  let starting = false;   // a double click must never create a second computer and session
   const start = button('Start live task', { kind: 'primary', icon: 'play', disabled: !configured, onClick: () => {
+    if (starting) return;
     const task = input.value.trim();
     if (!task) { error.textContent = 'Describe the task first.'; return; }
     error.textContent = '';
-    modal('Start a live task?', h('p', null, 'This starts a Maritime machine and uses real credit. Time Machine records every action so you can rewind it.'), [
-      { label: 'Cancel' },
-      { label: 'Start live task', kind: 'primary', onClick: async () => {
+    let dialog = null;
+    const confirm = { label: 'Start live task', kind: 'primary', onClick: async () => {
+        if (starting) return false;
+        starting = true;
+        start.disabled = true;
+        dialog.setActions([{ label: 'Cancel', disabled: true }, { label: 'Starting…', kind: 'primary', disabled: true }]);
         try {
           const computer = await post('/api/live/create', { user: 'time-machine', os: 'linux' });
           const id = computer.id || computer.computerId || computer.computer_id;
           if (!id) throw new Error('Provider returned no computer ID');
           const created = await post('/api/session/task', { title: task, computer: id });
+          try { await post('/api/ui/autorun/start', { session: created.id, task }); } catch (e) { /* the session still opens; the agent can be told what to do in the chat */ }
           go('/s/' + created.id);
-        } catch (e) { error.textContent = e.message; }
-      } }]);
+        } catch (e) { error.textContent = e.message; starting = false; start.disabled = !configured; }
+    } };
+    dialog = modal('Start a live task?', h('p', null, 'This starts a Maritime machine and uses real credit. The agent then works on the task by itself; Time Machine records every action so you can rewind it, and asks you before anything it cannot undo.'), [{ label: 'Cancel' }, confirm]);
   } });
   return h('section', { class: 'custom' },
     h('div', { class: 'custom-head' }, h('div', { class: 't' }, icon('zap', 15, 'var(--ok)'), 'Start a custom agent task'), chip('Live · uses real credit', 'ok', 'radio')),

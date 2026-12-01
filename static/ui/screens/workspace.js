@@ -24,8 +24,9 @@ const queued = e => !e.time && ['awaiting_approval', 'held', 'pending', 'unknown
 export async function workspaceScreen({ params, query }) {
   const id = params.id;
   const S = { data: await get('/api/ui/session', { id }), mode: 'live', selected: query.a || null, detail: null, tab: 'overview', checked: new Set(), filter: '', type: '',
-    suggestion: null, chatBusy: false, frameTimer: null, pollTimer: null, frame: null, lastJson: '' };
-  S.lastJson = JSON.stringify(S.data);
+    suggestion: null, auto: { running: false, steps: 0, done: false, reason: null }, chatBusy: false, frameTimer: null, pollTimer: null, frame: null, lastJson: '' };
+  try { S.auto = await get('/api/ui/autorun/status', { id }); } catch (_) { /* older server */ }
+  S.lastJson = JSON.stringify([S.data, S.auto]);
   if (!S.data.effects.some(e => e.id === S.selected)) S.selected = null;
 
   const effects = () => S.data.effects;
@@ -109,6 +110,8 @@ export async function workspaceScreen({ params, query }) {
     else if (status === 'awaiting review') text = [icon('triangle-alert', 14, 'var(--warn)'), h('span', null, 'Recovery needs review')];
     else if (at) text = [icon('circle-check', 14, 'var(--ok)'), h('span', null, `Step ${now + 1} · ${at.description}`)];
     const running = c.state === 'running';
+    if (running && S.auto.running) text = [icon('loader-circle', 14, 'var(--info)'), h('span', null, 'Agent is working, step ' + (S.auto.steps + 1))];
+    else if (running && S.auto.reason && !S.auto.done && effects().length) text = [icon('circle-alert', 14, 'var(--warn)'), h('span', null, 'Agent ended: ' + S.auto.reason)];
     mount(stateSlot, h('div', { class: 'agent-state' }, text),
       h('span', { class: 'tb-sep' }),
       h('div', { class: 'ctl' },
@@ -216,7 +219,7 @@ export async function workspaceScreen({ params, query }) {
   function renderChat() {
     const log = S.data.chat.slice(-4);
     mount(chatSlot,
-      log.length ? h('div', { class: 'chat-log' }, log.map(m => h('div', { class: 'chat-msg' }, h('span', { class: 'who' }, m.role === 'user' ? 'You' : 'Agent'), h('span', null, m.text)))) : null,
+      log.length ? h('div', { class: 'chat-log' }, log.map(m => h('div', { class: 'chat-msg' }, h('span', { class: 'who' }, m.role === 'user' ? 'You' : m.role === 'system' ? 'Time Machine' : 'Agent'), h('span', null, m.text)))) : null,
       S.suggestion ? h('div', { class: 'suggest' }, icon('sparkles', 14, 'var(--info)'), h('span', { class: 'grow' }, S.suggestion.explanation || 'The agent suggests one action.'),
         button('Approve', { size: 'sm', kind: 'primary', onClick: approve }), button('Dismiss', { size: 'sm', onClick: () => { S.suggestion = null; renderChat(); } })) : null,
       S.chatError ? h('div', { class: 'inline-error' }, S.chatError) : null,
@@ -262,11 +265,12 @@ export async function workspaceScreen({ params, query }) {
   }
 
   async function refresh(force = false) {
-    let next;
-    try { next = await get('/api/ui/session', { id }); } catch (_) { return; }
-    const json = JSON.stringify(next);
+    let next, auto;
+    try { [next, auto] = await Promise.all([get('/api/ui/session', { id }), get('/api/ui/autorun/status', { id }).catch(() => S.auto)]); } catch (_) { return; }
+    const json = JSON.stringify([next, auto]);
     if (!force && json === S.lastJson) return;
-    S.lastJson = json; S.data = next;
+    S.lastJson = json; S.data = next; S.auto = auto;
+    if (!auto.running && auto.suggestion && auto.suggestion.action && !S.suggestion) S.suggestion = auto.suggestion;   // approve it with the usual button
     renderTypes(); renderRows(); renderToolbar(); renderChat(); renderTimeline();
   }
 

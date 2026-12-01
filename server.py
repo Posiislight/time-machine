@@ -119,7 +119,7 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/ui/progress':lambda:ui.progress(sid),'/api/ui/recovery/result':lambda:ui.recovery_result(sid),
                         '/api/ui/live/frame':lambda:ui.live_frame(sid),'/api/ui/branches':lambda:ui.branches(sid),
                         '/api/ui/compare':lambda:ui.compare(sid,one('a'),one('b')),
-                        '/api/ui/demo/scenarios':lambda:ui.demo_scenarios(),'/api/ui/audit':lambda:ui.audit(sid),
+                        '/api/ui/demo/scenarios':lambda:ui.demo_scenarios(),'/api/ui/audit':lambda:ui.audit(sid),'/api/ui/autorun/status':lambda:ui.autorun_status(sid),
                         '/api/ui/rollback/preview':lambda:ui.rollback_preview(sid,q.get('checkpoint',[None])[0],[x for x in q.get('effects',[''])[0].split(',') if x] or None)}
                 if u.path in routes: return self.send(200,routes[u.path]())
                 return self.send(404,{'error':'Not found'})
@@ -149,6 +149,8 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/ui/session/abort':lambda:ui.abort(sid),
                         '/api/ui/recovery/start':lambda:ui.recovery_start(sid,b['receipt'],b.get('approvals') or [],b.get('checkpoint'),b.get('effects')),
                         '/api/ui/chat':lambda:ui.chat(sid,b['text']),
+                        '/api/ui/autorun/start':lambda:ui.autorun_start(sid,b['task'],b.get('max_steps')),
+                        '/api/ui/autorun/stop':lambda:ui.autorun_stop(sid),
                         '/api/ui/branch':lambda:ui.create_branch(sid,b['name'],b['checkpoint'],b.get('prompt',''),b.get('mode','only')),
                         '/api/ui/compensation/propose':lambda:ui.compensation_propose(sid,b['effect'],b['text'],b.get('expected','')),
                         '/api/ui/compensation/approve':lambda:ui.compensation_approve(b['id'],b['approver'],b['decision']),

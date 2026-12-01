@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 import demo
 import undo as undo_rules
+from autorun import AutoRun
 from live import Live
 
 log = logging.getLogger(__name__)
@@ -88,6 +89,14 @@ class UiApi:
     def __init__(self, rt, live=None):
         self.rt, self._live = rt, live
         self._jobs, self._lock = {}, threading.Lock()
+        self._auto = None
+
+    @property
+    def auto(self):
+        with self._lock:
+            if self._auto is None:
+                self._auto = AutoRun(self.rt['sessions'], self.rt['control'], self.rt['chat'], live=self._live)
+            return self._auto
 
     @property
     def live(self):
@@ -477,6 +486,18 @@ class UiApi:
             except (ValueError, OSError):
                 suggestion = None
         return {'id': mid, 'suggestion': suggestion}
+
+    # -- auto-run: the agent works through a live task on its own ------------------------------
+    def autorun_start(self, sid, task, max_steps=None):
+        status = self.auto.start(sid, task, max_steps)
+        self.rt['sessions'].record(sid, 'session_autorun_started', {})
+        return status
+
+    def autorun_stop(self, sid):
+        return self.auto.stop(sid)
+
+    def autorun_status(self, sid):
+        return self.auto.status(sid)
 
     # -- control -------------------------------------------------------------------------
     def _set(self, sid, state):
