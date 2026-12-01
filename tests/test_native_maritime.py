@@ -52,6 +52,27 @@ class NativeTableTests(unittest.TestCase):
         reads = self.table['maritime']['read_file']['reads']
         self.assertEqual(reads({'path': '/data/a'}, {'content': [{'type': 'text', 'text': 'hi'}]}), ('file:default:/data/a', {'file:/data/a': 'hi'}))
 
+    def test_live_tool_list_is_classified(self):
+        # tools seen in Maritime's live tools/list on 2026-12-01, which carries no annotations
+        for tool in ('delete_computer', 'start_swarm', 'cancel_swarm', 'create_ephemeral_sandbox'):
+            self.assertEqual(self.c(tool)['category'], 'machine', tool)
+        for tool in ('list_swarms', 'get_swarm', 'get_swarm_results'):
+            self.assertEqual(self.c(tool)['category'], 'read', tool)
+
+    def test_machine_tools_are_kept_not_planned(self):
+        import planner
+        self.assertIn('machine', planner.KEPT_CATEGORIES)
+
+    def test_write_probe_skips_non_text_encodings(self):
+        probe = self.table['maritime']['write_file']['probe']
+        for text in (None, 'utf-8', 'UTF8', 'text'):
+            args = {'path': '/data/a', 'content': 'x'}
+            if text is not None:
+                args['encoding'] = text
+            self.assertIsNotNone(probe(args), text)
+        for other in ('base64', 'binary', 'latin-1'):
+            self.assertIsNone(probe({'path': '/data/a', 'content': 'eA==', 'encoding': other}), other)
+
     def test_file_resources_carry_identity(self):
         self.assertEqual(self.c('write_file', {'path': '/data/a', 'computer_id': 'c1', 'user_id': 'u'})['resources'], ['file:c1:/data/a'])
         self.assertEqual(self.c('write_file', {'path': '/data/a', 'user_id': 'u'})['resources'], ['file:u:/data/a'])

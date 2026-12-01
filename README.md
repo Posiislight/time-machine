@@ -150,7 +150,7 @@ agent / script ──► SessionRunner ──► resource adapters (Maritime com
 - Unverified: whether a restored sandbox resumes memory or only disk, snapshot limits and rate limits. Snapshots accumulate and may be billed until removed.
 - Reconciling an uncertain action *by hand* uses evidence the user supplies. Probed actions settle from a stored read instead.
 - The server is built for one person on one computer (loopback only, per-run token, one shared SQLite file). The local database is not encrypted; don't capture passwords or payment credentials into session state. Do not expose it on a public network.
-- 340 tests cover persistence, corruption rejection, path boundaries, the ledger, rewind rules, probes, selective undo, verification, the store and the HTTP layer, mostly against simulated transports. Live behaviour was verified by hand on a real Maritime computer and sandbox in November 2026. The browser extension has not been tested in Chrome.
+- 343 tests cover persistence, corruption rejection, path boundaries, the ledger, rewind rules, probes, selective undo, verification, the store and the HTTP layer, mostly against simulated transports. Live behaviour was verified by hand on a real Maritime computer and sandbox in November 2026. The browser extension has not been tested in Chrome.
 
 ## Proposal
 

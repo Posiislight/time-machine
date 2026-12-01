@@ -40,10 +40,16 @@ def _file_resources(args):
     return [_resource(args, path)] if isinstance(path, str) else []
 
 
+TEXT_ENCODINGS = ('utf-8', 'utf8', 'text')
+
+
 def _write_probe(args):
     path = args.get('path')
     if not isinstance(path, str) or not path.startswith(ROOTS) or '/../' in path + '/':
         return None
+    encoding = args.get('encoding')
+    if encoding is not None and str(encoding).lower() not in TEXT_ENCODINGS:
+        return None   # undo writes text back; a base64 or binary write can't be restored faithfully, so record no before-state
     return {'source': 'maritime_file', 'target': {'path': path, 'identity': _identity(args)}}
 
 
@@ -68,6 +74,14 @@ def table(server='maritime'):
         'write_file': {'category': 'update', 'resources': _file_resources, 'probe': _write_probe},
         'run_shell': {'category': 'machine'},
         'close_computer': {'category': 'machine'},
+        # seen in the live tools/list (2026-12-01); Maritime sends no annotations, so name hints alone would misjudge them
+        'delete_computer': {'category': 'machine'},          # destroys a whole computer: kept on rewind, never undone
+        'start_swarm': {'category': 'machine'},              # starts billable compute
+        'cancel_swarm': {'category': 'machine'},
+        'create_ephemeral_sandbox': {'category': 'machine'},
+        'list_swarms': {'category': 'read'},
+        'get_swarm': {'category': 'read'},
+        'get_swarm_results': {'category': 'read'},
         'computer': {'category': 'unknown'},
         'computer_batch': {'category': 'unknown'},
     }}
