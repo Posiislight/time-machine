@@ -119,7 +119,8 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/ui/progress':lambda:ui.progress(sid),'/api/ui/recovery/result':lambda:ui.recovery_result(sid),
                         '/api/ui/live/frame':lambda:ui.live_frame(sid),'/api/ui/branches':lambda:ui.branches(sid),
                         '/api/ui/compare':lambda:ui.compare(sid,one('a'),one('b')),
-                        '/api/ui/demo/scenarios':lambda:ui.demo_scenarios()}
+                        '/api/ui/demo/scenarios':lambda:ui.demo_scenarios(),'/api/ui/audit':lambda:ui.audit(sid),
+                        '/api/ui/rollback/preview':lambda:ui.rollback_preview(sid,q.get('checkpoint',[None])[0],[x for x in q.get('effects',[''])[0].split(',') if x] or None)}
                 if u.path in routes: return self.send(200,routes[u.path]())
                 return self.send(404,{'error':'Not found'})
             if u.path=='/ui': return self.send(200,(BASE/'static'/'ui.html').read_bytes(),'text/html; charset=utf-8')
@@ -153,7 +154,10 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/ui/compensation/approve':lambda:ui.compensation_approve(b['id'],b['approver'],b['decision']),
                         '/api/ui/compensation/execute':lambda:ui.compensation_execute(b['id']),
                         '/api/ui/compensation/verify':lambda:ui.compensation_verify(b['id'],b['result']),
-                        '/api/ui/demo/play':lambda:ui.demo_play(b['id'])}
+                        '/api/ui/demo/play':lambda:ui.demo_play(b['id']),
+                        '/api/ui/recovery/accept':lambda:ui.accept_discrepancy(sid,b['note']),'/api/ui/recovery/handoff':lambda:ui.recovery_handoff(sid),
+                        '/api/ui/irreversible/ack':lambda:ui.acknowledge_irreversible(sid,b['effect'],b.get('note','')),
+                        '/api/ui/branch/activate':lambda:ui.activate_branch(sid,b['name'])}
                 if path in routes: return self.send(200,routes[path]())
                 return self.send(404,{'error':'Not found'})
             if path=='/api/settings':

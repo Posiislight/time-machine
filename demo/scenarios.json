@@ -205,6 +205,7 @@
     },
     "inverse": "restore",
     "at": "09:42:18",
+    "flag": "Quantity jumped from 10 to 100; the order total grew 6x",
     "seconds": 1.2,
     "resources": [
      "https://northwind-supply.com/cart"
@@ -247,6 +248,7 @@
     "inverse": "restore_conditional",
     "at": "09:42:30",
     "seconds": 1.6,
+    "simulate": {"restore": "failed", "http": "409 Conflict", "request": "DELETE /account/addresses/5521", "response": "{ \"error\": \"address_in_use\", \"quote\": \"Q-2291\" }", "note": "Northwind attached the address to draft quote Q-2291 when checkout opened. The default address was restored; the saved entry remains."},
     "resources": [
      "https://northwind-supply.com/cart"
     ]

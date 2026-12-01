@@ -111,7 +111,8 @@ class UiApiTests(unittest.TestCase):
 
     def test_progress_from_synthetic_events(self):
         sid = self.make('P')
-        self.assertEqual(self.ui.progress(sid), {'steps': [], 'total': 0, 'done': 0, 'running': 0, 'failed': 0, 'interrupted': None})
+        idle = self.ui.progress(sid)
+        self.assertEqual((idle['steps'], idle['total'], idle['done'], idle['running'], idle['failed'], idle['interrupted']), ([], 0, 0, 0, 0, None))
         rec = self.sessions.record
         rec(sid, 'recovery_started', {'total': 3})
         rec(sid, 'recovery_step', {'step': 's1', 'effect': 'e1', 'state': 'running', 'seconds': 0})
@@ -119,7 +120,7 @@ class UiApiTests(unittest.TestCase):
         rec(sid, 'recovery_step', {'step': 's2', 'effect': 'e2', 'state': 'running', 'seconds': 0})
         out = self.ui.progress(sid)
         self.assertEqual((out['total'], out['done'], out['running'], out['failed']), (3, 1, 1, 0))
-        self.assertEqual(out['steps'][0], {'step': 's1', 'state': 'Confirmed restored', 'seconds': 1.5})
+        self.assertEqual({k: out['steps'][0][k] for k in ('step', 'state', 'seconds')}, {'step': 's1', 'state': 'Confirmed restored', 'seconds': 1.5})
         rec(sid, 'recovery_step', {'step': 's2', 'effect': 'e2', 'state': 'Failed', 'seconds': 0.5})
         rec(sid, 'recovery_paused', {'after': 's2'})
         out = self.ui.progress(sid)

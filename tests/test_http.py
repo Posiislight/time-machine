@@ -116,6 +116,18 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(status,200)
             self.assertEqual(len(self.request('/api/ui/session?id='+played['id'])[1]['effects']),12)
             self.assertEqual(self.request('/api/ui/demo/play',{'id':'nope'})[0],400)
+            mark=self.request('/api/ui/session?id='+played['id'])[1]['checkpoints'][1]['id']
+            status,preview=self.request('/api/ui/rollback/preview?id='+played['id']+'&checkpoint='+mark)
+            self.assertEqual((status,preview['view']['counts']['reversed']),(200,5))
+            self.assertEqual(self.request('/api/ui/rollback/preview?id='+played['id'])[0],400)
+            last=self.request('/api/ui/session?id='+played['id'])[1]['effects'][-1]['id']
+            self.assertEqual(self.request('/api/ui/irreversible/ack',{'session':played['id'],'effect':last,'note':'ok'},token=False)[0],403)
+            self.assertEqual(self.request('/api/ui/irreversible/ack',{'session':played['id'],'effect':last,'note':'ok'})[0],200)
+            self.assertEqual(self.request('/api/ui/audit?id='+played['id'])[1]['events'][-1]['kind'],'irreversible_acknowledged')
+            self.assertEqual(self.request('/api/ui/recovery/accept',{'session':played['id'],'note':''})[0],400)
+            self.assertEqual(self.request('/api/ui/branch/activate',{'session':played['id'],'name':'main'})[0],400)
+            self.assertEqual(self.request('/api/ui/branch/activate',{'session':played['id'],'name':'fix-paper-qty'})[0],200)
+            self.assertEqual(self.request('/api/ui/recovery/handoff',{'session':played['id']})[0],200)
         finally:
             server.reset_runtime()
     def test_recovery_plan_and_run_routes(self):

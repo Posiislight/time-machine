@@ -2,7 +2,9 @@
 import json
 import logging
 import os
+import re
 import threading
+from datetime import datetime
 from urllib.parse import urlparse
 
 import demo
@@ -13,6 +15,53 @@ log = logging.getLogger(__name__)
 
 REVIEW_STATES = ('Partially restored', 'Failed', 'Conflict detected', 'Uncertain')
 RESTORED = ('Confirmed restored', 'Reported successful')
+AUDIT_KINDS = ('session_', 'recovery_', 'compensation_', 'discrepancy_', 'irreversible_', 'branch_', 'rewound', 'undone', 'continuation')
+TIER_LABEL = {'service': 'API', 'page': 'DOM', 'manual': 'Manual', 'none': '—'}
+
+
+def _words(text):
+    return {w[:4] for w in re.findall(r'[a-z]{3,}', str(text).lower())}
+
+
+def order_fields(keys, text):
+    """Fields named in the action's own description come first (Paper qty for 'Change paper quantity'), the rest keep their order."""
+    mine = _words(text)
+    return sorted(keys, key=lambda k: -len(_words(k) & mine))
+
+
+def _show(value):
+    return '—' if value is None else str(value)
+
+
+def _narrative(effect, order):
+    host, response = _host([effect]), effect.get('response') or {}
+    when = response.get('demo_time')
+    before, after, changed = effect.get('before') or {}, effect.get('after') or {}, effect.get('changed') or {}
+    parts = ['The agent ran ' + str(effect.get('tool') or effect['kind']) + (' on ' + host if host else '')
+             + (' at ' + when if when and when != 'queued' else '') + '.']
+    moves = [f'{k} went from {_show(before.get(k))} to {_show(after.get(k))}' for k in order
+             if k in changed and str(before.get(k)) != str(after.get(k))][:3]
+    if effect['status'] == 'not_completed':
+        parts.append('It did not complete, so nothing changed.')
+    elif effect['status'] == 'awaiting_approval':
+        parts.append('It is waiting for approval and has not run yet.')
+    elif effect['status'] in ('pending', 'unknown', 'held'):
+        parts.append('Its outcome is not confirmed yet.')
+    elif moves:
+        parts.append('; '.join(moves) + '.')
+    else:
+        parts.append('It only read from the page; no state changed.')
+    if response.get('flag'):
+        parts.append('Flagged: ' + response['flag'] + '.')
+    return ' '.join(parts)
+
+
+def _seconds(started, ended=None):
+    try:
+        begin = datetime.fromisoformat(started)
+        return round(((datetime.fromisoformat(ended) if ended else datetime.now(begin.tzinfo)) - begin).total_seconds(), 1)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _detail(event):
@@ -106,7 +155,7 @@ class UiApi:
                     'reversibility': undo_rules.classify(e), 'status': e['status'], 'checkpoint': tag.get(i + 1),
                     'time': (e.get('response') or {}).get('demo_time') or '',
                     'flagged': e['status'] in ('not_completed', 'unknown', 'awaiting_approval')
-                    or undo_rules.classify(e) == 'irreversible'}
+                    or undo_rules.classify(e) == 'irreversible' or bool((e.get('response') or {}).get('flag'))}
                    for i, e in enumerate(state['effects'])]
         return {'id': sid, 'title': state['document']['title'], 'status': self._status(sid, state['events']),
                 'control': self.rt['control'].get(sid), 'effects': effects, 'checkpoints': marks,
@@ -124,48 +173,166 @@ class UiApi:
                 deps.append({'effect': later, 'relation': 'dependent'})
             elif later == eid:
                 deps.append({'effect': earlier, 'relation': 'depends on'})
-        return {'what': effect['detail'], 'before': effect.get('before'), 'after': effect.get('after'),
-                'reversibility': undo_rules.classify(effect), 'inverse': effect.get('inverse'), 'dependencies': deps,
+        keys = set(effect.get('before') or {}) | set(effect.get('after') or {})
+        order = order_fields(sorted(keys), effect['detail'])
+        kind = undo_rules.classify(effect)
+        return {'what': effect['detail'], 'narrative': _narrative(effect, order), 'order': order,
+                'before': effect.get('before'), 'after': effect.get('after'),
+                'reversibility': kind, 'inverse': effect.get('inverse'), 'dependencies': deps,
+                'flag': (effect.get('response') or {}).get('flag'),
                 'evidence': [v for v in state['verifications'] if v['effect'] == eid],
-                'compensations': self.rt['compensations'].for_effect(sid, eid), 'raw': effect}
+                'compensations': self.rt['compensations'].for_effect(sid, eid),
+                'irreversible': self._irreversible(effect, state['events']) if kind == 'irreversible' else None, 'raw': effect}
+
+    @staticmethod
+    def _irreversible(effect, events):
+        host = _host([effect]) or 'the service'
+        if effect['kind'] == 'message' or effect.get('category') == 'send':
+            why = "The message has already left your mail server and is in the recipient's inbox. Sent messages cannot be recalled."
+            stays = ["The message stays in the recipient's inbox", 'Copies in other mailboxes cannot be deleted',
+                     'A correction or retraction is a new message, not a reversal']
+        elif effect['kind'] == 'payment' or effect.get('category') == 'financial':
+            why = (f'{host} charged the card and confirmed the order. Time Machine has no endpoint it can call to void a confirmed '
+                   'purchase, and any confirmation message has already left your mail server.')
+            stays = [f"The order and the charge remain in {host}'s records", "The confirmation email stays in the recipient's inbox",
+                     'A refund, if granted, is a separate transaction']
+        else:
+            why = 'No recorded inverse operation exists for this action, and the service does not offer a way to take it back.'
+            stays = ["The result stays in the service's records", 'Anything that already saw it keeps what it saw',
+                     'A compensating action is a new change, not a reversal']
+        acknowledged = [_detail(e) for e in events if e['kind'] == 'irreversible_acknowledged' and _detail(e).get('effect') == effect['id']]
+        return {'why': why, 'stays': stays, 'host': host, 'acknowledged': acknowledged[-1] if acknowledged else None}
 
     # -- recovery ------------------------------------------------------------------------
+    def _is_demo(self, sid):
+        return demo.is_demo(self.rt['sessions'].state(sid)['document'])
+
+    def _engine(self, sid):
+        """(planner, executor). Recorded demo sessions use the simulator, so they never reach a real service."""
+        if not self._is_demo(sid):
+            return self.rt['planner'], self.rt['executor']
+        if '_demo' not in self.__dict__:
+            self._demo = demo.Recovery(self.rt['sessions'], self.rt['planner'], self.rt.get('control'), self.rt.get('continuation'))
+        return self._demo, self._demo
+
+    def rollback_preview(self, sid, checkpoint=None, effects=None):
+        """The dry-run plan plus everything screen 03 and 06 show: ordered steps, what stays, expected state."""
+        planner, _ = self._engine(sid)
+        plan = planner.plan(sid, checkpoint, effects)
+        everything = self.rt['sessions'].effects(sid)
+        number = {e['id']: i + 1 for i, e in enumerate(everything)}
+        by_id = {e['id']: e for e in everything}
+        marks = self.rt['branches'].checkpoints(sid)
+        mark = next((m for m in marks if m['id'] == checkpoint), None)
+        steps = []
+        for s in plan.get('steps', []):
+            e = by_id[s['effect']]
+            how = (f"{s['call']['tool']}({', '.join(f'{k}={v}' for k, v in sorted((s['call'].get('args') or {}).items()))})"
+                   if s.get('call') else ' · '.join(f'{k} ← {_show(v)}' for k, v in (s.get('expected_changes') or {}).items()))
+            steps.append({**s, 'seq': number[e['id']], 'tool': e.get('tool') or e['kind'], 'reversibility': undo_rules.classify(e),
+                          'how': how, 'inverse': e.get('inverse')})
+        kept = [{**k, 'seq': number.get(k['effect']), 'tool': (by_id.get(k['effect']) or {}).get('tool'),
+                 'at': ((by_id.get(k['effect']) or {}).get('response') or {}).get('demo_time')} for k in plan.get('kept', [])]
+        moving = {s['effect'] for s in steps} | {k['effect'] for k in kept} | set(plan.get('cancel', []))
+        scope = [e for e in everything[mark['position']:] if e['id'] not in moving] if mark else []
+        unchanged = []
+        for e in scope:
+            reason = ('did not complete · nothing to undo' if e['status'] == 'not_completed'
+                      else 'waiting for approval · has not run' if e['status'] == 'awaiting_approval'
+                      else 'read-only · no state to undo' if undo_rules.classify(e) == 'read-only' else 'independent · replayed onto ' + (f"C{mark['ordinal']}"))
+            unchanged.append({'effect': e['id'], 'seq': number[e['id']], 'detail': e['detail'], 'reason': reason})
+        # expected state: what each field reads now, and what the reversed (earliest) before-state puts back
+        now, back, owner = {}, {}, {}
+        for e in everything:
+            if e['status'] == 'completed':
+                now.update(e.get('after') or {})
+        for e in everything:
+            if e['id'] in {s['effect'] for s in steps}:
+                for k in order_fields(sorted(e.get('changed') or {}), e['detail']):
+                    if k not in back:
+                        back[k], owner[k] = (e.get('before') or {}).get(k), e['id']
+        rows = [{'field': k, 'now': now.get(k), 'after': back[k], 'owner': owner[k],
+                 'tone': 'warn' if undo_rules.classify(by_id[owner[k]]) == 'conditional' else 'ok'} for k in back]
+        same = [{'field': k, 'now': v, 'after': v, 'owner': None, 'tone': 'neutral'} for k, v in now.items() if k not in back]
+        scoped = [by_id[i] for i in (plan.get('effects') or [])]
+        target = None
+        if mark:
+            at = everything[mark['position'] - 1] if mark['position'] else None
+            target = {'ordinal': mark['ordinal'], 'label': mark['label'], 'position': mark['position'],
+                      'after': ({'seq': number[at['id']], 'detail': at['detail'], 'time': (at.get('response') or {}).get('demo_time')} if at else None)}
+        view = {'steps': steps, 'kept': kept, 'unchanged': unchanged, 'expected': rows, 'expected_same': same, 'target': target,
+                'selected': [{'effect': e['id'], 'seq': number[e['id']]} for e in scoped],
+                'counts': {'scope': len(steps) + len(kept) + len(unchanged), 'reversed': len(steps), 'unchanged': len(unchanged),
+                           'conditional': len([s for s in steps if s['reversibility'] == 'conditional']), 'irreversible': len(kept),
+                           'approvals': len([s for s in steps if s.get('needs_approval')])},
+                'demo': self._is_demo(sid)}
+        return {'plan': plan, 'view': view}
+
     def progress(self, sid):
         events = self.rt['sessions'].state(sid)['events']
         start = max((i for i, e in enumerate(events) if e['kind'] == 'recovery_started'), default=None)
         if start is None:
-            return {'steps': [], 'total': 0, 'done': 0, 'running': 0, 'failed': 0, 'interrupted': None}
-        steps, interrupted = {}, None
+            return {'steps': [], 'total': 0, 'done': 0, 'running': 0, 'failed': 0, 'interrupted': None, 'queued': 0, 'fields': [],
+                    'started': None, 'elapsed': 0, 'finished': False}
+        seen, interrupted, finished = {}, None, None
         for e in events[start + 1:]:
             d = _detail(e)
             if e['kind'] == 'recovery_step':
-                steps[d['step']] = {'step': d['step'], 'state': d['state'], 'seconds': d.get('seconds', 0)}
+                seen[d['step']] = {'step': d['step'], 'effect': d.get('effect'), 'state': d['state'], 'seconds': d.get('seconds', 0)}
             elif e['kind'] == 'recovery_paused':
                 interrupted = 'paused'
             elif e['kind'] == 'recovery_aborted':
                 interrupted = 'aborted'
-        rows = list(steps.values())
+            elif e['kind'] == 'recovery_run':
+                finished = e['created']
+        job = self._jobs.get(sid)
+        planned = job['steps'] if job and job.get('steps') else []
+        numbers = {e['id']: (i + 1, e['detail']) for i, e in enumerate(self.rt['sessions'].effects(sid))}
+        ordered = [p['id'] for p in planned] + [k for k in seen if k not in {p['id'] for p in planned}]
+        info = {p['id']: p for p in planned}
+        rows = []
+        for sid_step in ordered:
+            s = seen.get(sid_step) or {'step': sid_step, 'effect': info[sid_step]['effect'], 'state': 'queued', 'seconds': 0}
+            eff = s.get('effect') or (info.get(sid_step) or {}).get('effect')
+            seq, detail = numbers.get(eff, (None, (info.get(sid_step) or {}).get('detail', '')))
+            rows.append({**s, 'seq': seq, 'detail': detail, 'how': (info.get(sid_step) or {}).get('how', '')})
+        started = events[start]['created']
+        states = {r['step']: r['state'] for r in rows}
+        fields = [{'field': f['field'], 'state': ('verified' if states.get(f['step']) in RESTORED else 'running' if states.get(f['step']) == 'running'
+                                                  else 'failed' if states.get(f['step']) not in (None, 'queued') else 'pending')}
+                  for f in (job.get('fields') if job else []) or []]
         return {'steps': rows, 'total': _detail(events[start]).get('total', len(rows)),
                 'done': len([r for r in rows if r['state'] in RESTORED]),
                 'running': len([r for r in rows if r['state'] == 'running']),
-                'failed': len([r for r in rows if r['state'] != 'running' and r['state'] not in RESTORED]),
-                'interrupted': interrupted}
+                'queued': len([r for r in rows if r['state'] == 'queued']),
+                'failed': len([r for r in rows if r['state'] not in ('running', 'queued') and r['state'] not in RESTORED]),
+                'interrupted': interrupted, 'fields': fields, 'started': started, 'elapsed': _seconds(started, finished),
+                'finished': finished is not None}
 
     def recovery_start(self, sid, receipt, approvals=(), checkpoint=None, effects=None):
         with self._lock:
             job = self._jobs.get(sid)
             if job and job['running']:
                 raise ValueError('Recovery already running')
-            job = {'running': True, 'result': None, 'error': None}
-            job['thread'] = threading.Thread(target=self._run, args=(sid, job, receipt, list(approvals or ()), checkpoint, effects),
+            job = {'running': True, 'result': None, 'error': None, 'args': {'checkpoint': checkpoint, 'effects': list(effects or [])},
+                   'steps': [], 'fields': []}
+            try:   # what the progress screen shows as queued; the executor rebuilds the same plan and checks the receipt
+                view = self.rollback_preview(sid, checkpoint, effects)['view']
+                job['steps'] = [{'id': s['id'], 'effect': s['effect'], 'detail': s['detail'], 'how': s['how']} for s in view['steps']]
+                job['fields'] = [{'field': r['field'], 'step': next((s['id'] for s in view['steps'] if s['effect'] == r['owner']), None)}
+                                 for r in view['expected']]
+            except (ValueError, KeyError):
+                pass
+            _, executor = self._engine(sid)
+            job['thread'] = threading.Thread(target=self._run, args=(executor, sid, job, receipt, list(approvals or ()), checkpoint, effects),
                                              daemon=True)
             self._jobs[sid] = job
         job['thread'].start()
         return {'started': True}
 
-    def _run(self, sid, job, receipt, approvals, checkpoint, effects):
+    def _run(self, executor, sid, job, receipt, approvals, checkpoint, effects):
         try:
-            job['result'] = self.rt['executor'].run(sid, receipt, approvals, checkpoint, effects)
+            job['result'] = executor.run(sid, receipt, approvals, checkpoint, effects)
         except Exception as error:   # shown to the person through recovery_result; never raised into the thread
             log.exception('Recovery run failed')
             job['error'] = str(error)
@@ -175,8 +342,110 @@ class UiApi:
     def recovery_result(self, sid):
         job = self._jobs.get(sid)
         if not job:
-            return {'running': False, 'result': None, 'error': None}
-        return {'running': job['running'], 'result': job['result'], 'error': job['error']}
+            return {'running': False, 'result': None, 'error': None, 'report': self._report(sid, None)}
+        return {'running': job['running'], 'result': job['result'], 'error': job['error'],
+                'report': None if job['running'] else self._report(sid, job)}
+
+    def _report(self, sid, job):
+        """Expected-vs-actual table, failed operation and options for the last finished recovery (screens 08 and 09)."""
+        state = self.rt['sessions'].state(sid)
+        events = state['events']
+        start = max((i for i, e in enumerate(events) if e['kind'] == 'recovery_started'), default=None)
+        runs = [e for e in events[start or 0:] if e['kind'] == 'recovery_run'] if start is not None else []
+        if not runs:
+            return None
+        run, began = _detail(runs[-1]), events[start]
+        result = (job or {}).get('result') or {}
+        numbers = {e['id']: i + 1 for i, e in enumerate(state['effects'])}
+        by_id = {e['id']: e for e in state['effects']}
+        steps = {s['step']: s for s in result.get('steps', [])}
+        final, order = {}, []
+        for e in events[start + 1:]:
+            if e['kind'] == 'recovery_step':
+                d = _detail(e)
+                if d['state'] != 'running':
+                    final[d['step']] = d
+                    order.append(d['step'])
+        done = [(sid_step, final[sid_step]) for sid_step in dict.fromkeys(order)]
+        rows = []
+        for step_id, d in done:
+            eff = by_id.get(d['effect']) or {}
+            checks = [v for v in state['verifications'] if v['effect'] == d['effect'] and v['created'] >= began['created']]
+            check = checks[-1] if checks else None
+            detail = (check or {}).get('detail') or []
+            source = TIER_LABEL.get((check or {}).get('tier'), '—')
+            if detail:
+                for item in detail:
+                    rows.append({'field': item.get('key'), 'expected': item.get('expected'), 'actual': item.get('actual'), 'source': source,
+                                 'result': 'match' if item.get('ok') else 'mismatch', 'seq': numbers.get(d['effect']), 'step': step_id})
+            elif d['state'] not in RESTORED:
+                rows += [{'field': k, 'expected': (eff.get('before') or {}).get(k), 'actual': 'unreadable', 'source': source,
+                          'result': 'unverified', 'seq': numbers.get(d['effect']), 'step': step_id} for k in sorted(eff.get('changed') or {})]
+        reached = {sid_step for sid_step, _ in done}
+        for left in run.get('remaining', []):
+            effect_id = left.split(':')[0]
+            eff = by_id.get(effect_id) or {}
+            rows += [{'field': k, 'expected': (eff.get('before') or {}).get(k), 'actual': 'not reached', 'source': '—', 'result': 'unverified',
+                      'seq': numbers.get(effect_id), 'step': left} for k in sorted(eff.get('changed') or {})]
+        tally = {k: len([r for r in rows if r['result'] == k]) for k in ('match', 'mismatch', 'unverified')}
+        failed = []
+        for step_id, d in done:
+            if d['state'] in RESTORED:
+                continue
+            eff = by_id.get(d['effect']) or {}
+            sim = (eff.get('response') or {}).get('simulate') or {}
+            failed.append({'step': step_id, 'order': int(step_id.rsplit(':', 1)[1]) + 1, 'seq': numbers.get(d['effect']), 'detail': eff.get('detail'),
+                           'state': d['state'], 'evidence': (steps.get(step_id) or {}).get('evidence') or sim.get('note'),
+                           'http': sim.get('http'), 'request': sim.get('request'), 'response': sim.get('response')})
+        succeeded = len([1 for _, d in done if d['state'] in RESTORED])
+        args = (job or {}).get('args') or {}
+        marks = self.rt['branches'].checkpoints(sid)
+        mark = next((m for m in marks if m['id'] == args.get('checkpoint')), None)
+        target = f"C{mark['ordinal']}" if mark else ('the selected actions' if args.get('effects') else 'the earlier state')
+        unverified_fields = [r for r in rows if r['result'] == 'unverified' and r['actual'] == 'unreadable']
+        options = []
+        if failed:
+            options = [
+                {'key': 'retry', 'title': f"Retry step {failed[0]['order']} as is", 'text': 'Builds a fresh plan for what is left and shows it before anything runs.'},
+                {'key': 'handoff', 'title': 'Fix it yourself in the live browser', 'text': 'Time Machine marks the recovery as handed to you and keeps the agent paused.'},
+                {'key': 'accept', 'title': 'Accept discrepancy', 'text': 'Keeps the current state. Recorded in the audit log as an accepted difference.'}]
+        kept = [{'detail': k['detail'], 'state': k['state']} for k in result.get('kept', [])]
+        ok = run['state'] in RESTORED
+        control = self.rt['control'].get(sid)
+        return {'state': run['state'], 'tone': 'ok' if ok else 'bad' if run['state'] == 'Failed' else 'warn',
+                'headline': f'Restored to {target} — verified' if ok and not tally['mismatch'] and not tally['unverified']
+                else f'Partially restored — needs attention' if run['state'] == 'Partially restored'
+                else 'Recovery failed' if run['state'] == 'Failed' else 'Recovery needs review',
+                'target': target, 'counts': tally, 'checks': len(rows), 'operations': {'done': succeeded, 'total': len(done) + len(run.get('remaining', []))},
+                'finished': runs[-1]['created'], 'duration': _seconds(began['created'], runs[-1]['created']), 'run': 'rcv_' + runs[-1]['created'][-6:],
+                'paused': control['state'] == 'paused', 'rows': rows, 'failed': failed, 'options': options, 'kept': kept,
+                'unverified_note': (f"{unverified_fields[0]['field']} could not be read. Unverified is not the same as restored — reconnect the account to check it."
+                                    if unverified_fields else None),
+                'interrupted': next((k[9:] for k in ('recovery_paused', 'recovery_aborted') if any(e['kind'] == k for e in events[start:])), None),
+                'args': args, 'evidence': [{'detail': s['detail'], 'state': s['state'], 'text': s.get('evidence')} for s in result.get('steps', [])],
+                'demo': bool(result.get('demo')) or self._is_demo(sid)}
+
+    def accept_discrepancy(self, sid, note):
+        if not isinstance(note, str) or len(note.strip()) < 3 or len(note) > 1000:
+            raise ValueError('Add a short audit note (3 to 1000 characters)')
+        report = self.recovery_result(sid).get('report')
+        self.rt['sessions'].record(sid, 'discrepancy_accepted', {'note': note.strip(), 'state': (report or {}).get('state'),
+                                                                 'fields': [r['field'] for r in (report or {}).get('rows', []) if r['result'] != 'match']})
+        return {'ok': True}
+
+    def recovery_handoff(self, sid):
+        self.rt['sessions'].record(sid, 'recovery_handed_off', {})
+        return {'ok': True}
+
+    def acknowledge_irreversible(self, sid, effect, note=''):
+        if not self.rt['sessions'].get_effect(sid, effect):
+            raise ValueError('Action not found')
+        self.rt['sessions'].record(sid, 'irreversible_acknowledged', {'effect': effect, 'note': str(note or '')[:1000]})
+        return {'ok': True}
+
+    def audit(self, sid, limit=200):
+        events = [e for e in self.rt['sessions'].state(sid)['events'] if e['kind'].startswith(AUDIT_KINDS)]
+        return {'events': [{'seq': e['seq'], 'kind': e['kind'], 'created': e['created'], 'detail': _detail(e)} for e in events[-limit:]]}
 
     # -- live pane and chat --------------------------------------------------------------
     def live_frame(self, sid):
@@ -233,11 +502,60 @@ class UiApi:
         """'restore' returns the recovery plan for review; running it is a separate, explicit step."""
         branch = self.rt['branches'].create(sid, name, checkpoint, prompt, mode)
         if mode == 'restore':
-            return {'branch': branch, 'plan': self.rt['planner'].plan(sid, checkpoint)}
+            return {'branch': branch, **self.rollback_preview(sid, checkpoint)}
         return {'branch': branch}
 
+    def activate_branch(self, sid, name):
+        """Work from now on belongs to this branch; its instructions reach the agent with the next tool result."""
+        branches = self.rt['branches']
+        found = next((b for b in branches.list(sid) if b['name'] == name), None)
+        if not found or name == 'main':
+            raise ValueError('Branch not found')
+        branches.activate(sid, name)
+        if found.get('prompt'):
+            self.rt['continuation'].queue(sid, 'Continue from the restored state on the branch ' + name + '. Instructions: ' + found['prompt'])
+        self.rt['sessions'].record(sid, 'branch_activated', {'name': name})
+        return {'ok': True}
+
     def compare(self, sid, a, b):
-        return self.rt['branches'].compare(sid, a, b)
+        """Branch comparison plus what screen 05 shows: final state, duration, verification and the irreversible side effects."""
+        result = self.rt['branches'].compare(sid, a, b)
+        state = self.rt['sessions'].state(sid)
+        by_id = {e['id']: e for e in state['effects']}
+        number = {e['id']: i + 1 for i, e in enumerate(state['effects'])}
+        checks = {}
+        for v in state['verifications']:
+            checks.setdefault(v['effect'], []).append(v)
+        shared = [i for i in (e['id'] for e in result['a']['effects']) if i in {e['id'] for e in result['b']['effects']}]
+
+        def fold(ids):
+            final = {}
+            for e in sorted((by_id[i] for i in ids), key=lambda x: x['seq']):
+                if e['status'] == 'completed':
+                    final.update(e.get('after') or {})
+            return final
+
+        base = fold(shared)
+        for side in (result['a'], result['b']):
+            ids = [e['id'] for e in side['effects']]
+            final = fold(ids)
+            total = sum(len(v.get('detail') or []) for i in ids for v in checks.get(i, [])[-1:])
+            matched = sum(len([d for d in (v.get('detail') or []) if d.get('ok')]) for i in ids for v in checks.get(i, [])[-1:])
+            side['final'] = final
+            side['diff'] = [{'field': k, 'before': base.get(k), 'after': v} for k, v in final.items() if str(base.get(k)) != str(v)]
+            side['duration'] = round(sum(((by_id[i].get('response') or {}).get('seconds') or 0) for i in ids), 1)
+            side['verification'] = {'matched': matched, 'total': total}
+            side['irreversible_effects'] = [{'id': i, 'seq': number[i], 'description': by_id[i]['detail']} for i in ids
+                                            if undo_rules.classify(by_id[i]) == 'irreversible' and by_id[i]['status'] == 'completed']
+            side['effects'] = [{**e, 'seq': number[e['id']], 'tool': by_id[e['id']].get('tool'), 'reversibility': undo_rules.classify(by_id[e['id']]),
+                                'time': (by_id[e['id']].get('response') or {}).get('demo_time'), 'shared': e['id'] in shared}
+                               for e in side['effects']]
+        marks = self.rt['branches'].checkpoints(sid)
+        fork = next((m for m in marks if m['position'] == len(shared)), None)
+        last = by_id[shared[-1]] if shared else None
+        result['fork'] = ({'checkpoint': f"C{fork['ordinal']}", 'position': len(shared),
+                           'time': (last.get('response') or {}).get('demo_time') if last else None} if fork else {'checkpoint': None, 'position': len(shared), 'time': None})
+        return result
 
     # -- compensations -------------------------------------------------------------------
     def compensation_propose(self, sid, effect, text, expected=''):

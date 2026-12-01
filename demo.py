@@ -1,8 +1,13 @@
 """Recorded demo scenarios. Recovery plane: replays saved runs into ordinary sessions; no network, no Maritime."""
+import hashlib
 import json
+import time
 from pathlib import Path
 
+import outcomes
 import probes
+import undo
+from sessions import encoded
 
 FILE = Path(__file__).resolve().parent / 'demo' / 'scenarios.json'
 SUMMARY = ('id', 'title', 'subtitle', 'steps', 'reversibility', 'minutes', 'timeline')
@@ -34,7 +39,9 @@ def play(sessions, branches, scenario_id, compensations=None):
         source = e.get('source')
         meta = {'category': e['category'], 'channel': 'demo', 'server': source or 'demo', 'tool': e['tool'],
                 'args_redacted': e.get('args') or {}, 'args_hash': f'demo-{i + 1}', 'resources': e.get('resources') or [],
-                'confidence': 'native', 'response': {'demo_time': e.get('at'), 'seconds': e.get('seconds')}}
+                'confidence': 'native',
+                'response': {k: v for k, v in {'demo_time': e.get('at'), 'seconds': e.get('seconds'), 'flag': e.get('flag'),
+                                               'simulate': e.get('simulate')}.items() if v is not None}}
         eid = sessions.effect(sid, f'demo-{i + 1}', e['kind'], e['status'], e['title'],
                               probe={'source': source, 'target': {}} if source else None, before=e.get('before') or None,
                               inverse=e.get('inverse'), meta=meta)
@@ -52,3 +59,112 @@ def play(sessions, branches, scenario_id, compensations=None):
     if proposal and compensations is not None:
         compensations.propose(sid, ids[proposal['effect'] - 1], proposal['text'], proposal['expected'])
     return sid
+
+
+def is_demo(document):
+    return bool((((document.get('resources') or {}).get('agent') or {}).get('state') or {}).get('demo'))
+
+
+class Recovery:
+    """Plans and runs recoveries for recorded demo sessions with the same shapes as Planner.plan and Executor.run.
+
+    Nothing leaves the process: every reversal is simulated from the recorded before-state. An effect recorded with a
+    `simulate` entry fails the way the recording says it did, so the partial-recovery screens can be shown.
+    """
+
+    def __init__(self, sessions, planner, control=None, continuation=None, delay=1.0):
+        self.sessions, self.planner, self.control, self.continuation, self.delay = sessions, planner, control, continuation, delay
+
+    def affected(self, sid, checkpoint=None, effects=None):
+        """Everything since the checkpoint, or the chosen actions and what depends on them (shared state, not shared pages)."""
+        everything = self.sessions.effects(sid)
+        if checkpoint:
+            return sorted(self.sessions.effects_since(sid, checkpoint), key=lambda e: -e['seq'])
+        if not effects or not {e['id'] for e in everything} >= set(effects):
+            raise ValueError('Choose a checkpoint or actions to undo')
+        members = {e['id'] for chosen in effects for e in undo.closure(everything, chosen)}
+        return sorted((e for e in everything if e['id'] in members), key=lambda e: -e['seq'])
+
+    def plan(self, sid, checkpoint=None, effects=None):
+        revision = self.sessions.revision(sid)
+        steps, kept, cancel, reasons = [], [], [], []
+        for e in self.affected(sid, checkpoint, effects):
+            if e['status'] in ('not_completed', 'undone', 'awaiting_approval') or e.get('channel') == 'recovery':
+                continue
+            kind = undo.classify(e)
+            if e['status'] == 'held':
+                cancel.append(e['id'])
+            elif e['status'] in ('pending', 'unknown'):
+                reasons.append(f"{e['detail']}: outcome uncertain. Reconcile it first.")
+            elif kind == 'irreversible':
+                kept.append({'effect': e['id'], 'detail': e['detail'], 'state': outcomes.IRREVERSIBLE})
+            elif kind != 'read-only':
+                changed = sorted(e.get('changed') or {})
+                steps.append({'id': f"{e['id']}:{len(steps)}", 'effect': e['id'], 'detail': e['detail'], 'order': len(steps),
+                              'target_resources': e.get('resources') or [], 'required_before': changed,
+                              'call': None, 'check': None, 'template': None, 'pattern_id': None, 'note': 'Simulated from the recording',
+                              'preconditions': [], 'expected_changes': {k: (e.get('before') or {}).get(k) for k in changed},
+                              'irreversible_notes': [], 'source': 'demo', 'needs_approval': False,
+                              'best_outcome': outcomes.CONFIRMED if kind == 'reversible' else outcomes.REPORTED})
+        plan = {'session': sid, 'checkpoint': checkpoint, 'effects': sorted(effects or []), 'steps': steps, 'kept': kept,
+                'cancel': cancel, 'blocked': bool(reasons), 'reasons': reasons, 'revision': revision}
+        plan['receipt'] = hashlib.sha256(encoded(plan).encode()).hexdigest()
+        return plan
+
+    def run(self, sid, receipt, approvals=(), checkpoint=None, effects=None):
+        plan = self.plan(sid, checkpoint, effects)
+        if receipt != plan['receipt']:
+            raise ValueError('Session changed. Review a fresh recovery plan.')
+        if plan['blocked']:
+            raise ValueError('Recovery blocked. ' + ' '.join(plan['reasons']))
+        results, interrupted = [], None
+        self.sessions.record(sid, 'recovery_started', {'total': len(plan['steps']), 'demo': True})
+        for step in plan['steps']:
+            if self.control and self.control.get(sid)['abort']:
+                interrupted = 'aborted'
+                self.control.flag(sid, 'abort', False)
+                self.sessions.record(sid, 'recovery_aborted', {})
+                break
+            began = time.monotonic()
+            self.sessions.record(sid, 'recovery_step', {'step': step['id'], 'effect': step['effect'], 'state': 'running', 'seconds': 0})
+            time.sleep(self.delay)
+            state, evidence = self._reverse(sid, step)
+            self.sessions.record(sid, 'recovery_step', {'step': step['id'], 'effect': step['effect'], 'state': state,
+                                                        'seconds': round(time.monotonic() - began, 2)})
+            results.append({'step': step['id'], 'effect': step['effect'], 'detail': step['detail'], 'source': step['source'],
+                            'state': state, 'evidence': evidence})
+            if state not in outcomes.RESTORED:
+                break
+            if self.control and self.control.get(sid)['pause_after_step'] and len(results) < len(plan['steps']):
+                interrupted = 'paused'
+                self.control.flag(sid, 'pause_after_step', False)
+                self.sessions.record(sid, 'recovery_paused', {'after': step['id']})
+                break
+        remaining = [s['id'] for s in plan['steps'][len(results):]]
+        states = [r['state'] for r in results] + [k['state'] for k in plan['kept']]
+        out = {'steps': results, 'kept': plan['kept'], 'cancelled': plan['cancel'], 'remaining': remaining,
+               'state': outcomes.run_state(states, len(remaining)), 'memory_restored': False, 'interrupted': interrupted, 'demo': True}
+        self.sessions.record(sid, 'recovery_run', {'state': out['state'], 'steps': [[r['step'], r['state']] for r in results],
+                                                   'remaining': remaining})
+        if self.continuation:
+            out['continuation'] = self.continuation.publish(sid, out)
+        return out
+
+    def _reverse(self, sid, step):
+        effect = next(e for e in self.sessions.effects(sid) if e['id'] == step['effect'])
+        before, after = effect.get('before') or {}, effect.get('after') or {}
+        keys = sorted(effect.get('changed') or {})
+        tier = probes.SOURCE_TIER.get(effect.get('source'), 'none')
+        failure = (effect.get('response') or {}).get('simulate')
+        if failure:
+            detail = [{'key': k, 'expected': before.get(k), 'actual': after.get(k), 'ok': False} for k in keys]
+            self.sessions.verify(sid, effect['id'], effect.get('source'), tier, 'mismatch', detail)
+            self.sessions.annotate(sid, effect['id'], outcome=outcomes.FAILED)
+            return outcomes.FAILED, failure.get('note') or 'The app refused the reversal'
+        detail = [{'key': k, 'expected': before.get(k), 'actual': before.get(k), 'ok': True} for k in keys]
+        self.sessions.verify(sid, effect['id'], effect.get('source'), tier, 'match', detail)
+        state = outcomes.CONFIRMED if undo.classify(effect) == 'reversible' else outcomes.REPORTED
+        self.sessions.annotate(sid, effect['id'], outcome=state)
+        evidence = probes.evidence(effect.get('source'), detail)
+        self.sessions.mark_undone(sid, effect['id'], evidence)
+        return state, evidence
