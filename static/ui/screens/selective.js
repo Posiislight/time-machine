@@ -15,7 +15,8 @@ export async function selectiveScreen({ params, query }) {
   const effects = data.effects;
   const number = new Map(effects.map((e, i) => [e.id, i + 1]));
   const byId = new Map(effects.map(e => [e.id, e]));
-  const S = { selected: new Set((query.effects || '').split(',').filter(id2 => byId.has(id2))), preview: null, approvals: new Set(), error: '', busy: false, token: 0 };
+  const nothingToUndo = eid => (byId.get(eid) || {}).reversibility === 'read-only';
+  const S = { hint: '', selected: new Set((query.effects || '').split(',').filter(id2 => byId.has(id2) && !nothingToUndo(id2))), preview: null, approvals: new Set(), error: '', busy: false, token: 0 };
 
   setTop({ title: data.title, status: data.status, mode: data.title.startsWith('[Demo]') ? 'Recorded demo' : null, sessionId: id, branches: data.branches.length });
 
@@ -35,6 +36,8 @@ export async function selectiveScreen({ params, query }) {
   const right = h('aside', { class: 'sel-plan', 'aria-label': 'Selective rollback plan' });
 
   function toggle(eid) {
+    if (nothingToUndo(eid)) { S.hint = 'That step only looked at the page, so there is nothing to undo.'; renderLeft(); return; }
+    S.hint = '';
     S.selected.has(eid) ? S.selected.delete(eid) : S.selected.add(eid);
     setQuery({ effects: [...S.selected].join(',') });
     renderLeft(); renderCentre(); loadPlan();
@@ -44,9 +47,10 @@ export async function selectiveScreen({ params, query }) {
     const deps = closure(S.selected);
     const dependents = [...deps].filter(x => !S.selected.has(x)).length;
     const tags = {};
+    for (const e of effects) if (e.reversibility === 'read-only') tags[e.id] = { label: 'nothing to undo', tone: 'neutral', icon: 'eye', dim: true };
     for (const eid of deps) if (!S.selected.has(eid)) tags[eid] = { label: 'dependent', tone: 'warn', icon: 'link' };
     mount(left, historyColumn({ title: 'Select actions', effects, checked: S.selected, onToggle: toggle, tags,
-      foot: [h('span', { class: 'faint' }, `${S.selected.size} selected · ${plural(dependents, 'dependent')}`), button('Clear', { kind: 'ghost', size: 'sm', onClick: () => { S.selected.clear(); setQuery({ effects: '' }); renderLeft(); renderCentre(); loadPlan(); } })] }));
+      foot: [h('span', { class: 'faint' }, S.hint || `${S.selected.size} selected · ${plural(dependents, 'dependent')}`), button('Clear', { kind: 'ghost', size: 'sm', onClick: () => { S.selected.clear(); setQuery({ effects: '' }); renderLeft(); renderCentre(); loadPlan(); } })] }));
   }
 
   // ---- centre: mode cards + dependency graph -----------------------------------------------------------------------------
@@ -84,7 +88,7 @@ export async function selectiveScreen({ params, query }) {
       const dot = kind === 'sel' ? '#fff' : kind === 'dep' ? 'var(--warn)' : kind === 'up' ? 'var(--tx-3)' : 'var(--ok)';
       const g = s('g', { transform: `translate(${p.x} ${p.y})`, class: 'dep-node' });
       g.append(s('rect', { width: BOX_W, height: BOX_H, rx: 6, fill: kind === 'sel' ? '#161616' : 'var(--bg-2)', stroke, 'stroke-width': kind === 'sel' ? 2 : 1.2 }));
-      const t1 = s('text', { x: 10, y: 17, class: 'dep-t1' }); t1.textContent = '#' + pad(number.get(e.id)) + ' ' + (e.description.length > 17 ? e.description.slice(0, 16) + '…' : e.description);
+      const t1 = s('text', { x: 10, y: 17, class: 'dep-t1' }); t1.textContent = '#' + pad(number.get(e.id)) + ' ' + ((e.title || e.description).length > 17 ? (e.title || e.description).slice(0, 16) + '…' : (e.title || e.description));
       const t2 = s('text', { x: 20, y: 34, class: 'dep-t2' }); t2.textContent = label;
       g.append(t1, s('circle', { cx: 12, cy: 31, r: 3, fill: dot }), t2, s('title', {}, e.description));
       svg.appendChild(g);
@@ -126,7 +130,7 @@ export async function selectiveScreen({ params, query }) {
             h('span', { class: 'eyebrow' }, 'Rollback sequence · newest first'),
             h('ol', { class: 'seq-list tight' }, v.steps.map((x, i) => h('li', { class: 'seq' }, h('span', { class: 'seq-n' }, String(i + 1)),
               h('div', { class: 'seq-body' },
-                h('div', { class: 'seq-line' }, h('span', { class: 'mono faint' }, '#' + pad(x.seq)), h('strong', null, x.detail), h('span', { class: 'grow' }),
+                h('div', { class: 'seq-line' }, h('span', { class: 'mono faint' }, '#' + pad(x.seq)), h('strong', { title: x.detail }, x.title || x.detail), h('span', { class: 'grow' }),
                   S.selected.has(x.effect) ? chip('Selected', 'ok', 'shield-check') : chip(x.reversibility === 'conditional' ? 'Conditional' : 'Dependent', 'warn', 'triangle-alert')),
                 x.how ? h('div', { class: 'seq-how mono' }, icon('corner-down-right', 11), h('span', null, x.how)) : null,
                 x.reversibility === 'conditional' ? h('div', { class: 'seq-note warn' }, 'Runs only while the current values are what the agent left; the app may still refuse it.') : null,
@@ -158,8 +162,8 @@ export async function selectiveScreen({ params, query }) {
   async function confirm() {
     S.busy = true; S.error = ''; refreshPlan();
     try {
-      await post('/api/ui/recovery/start', { session: id, receipt: S.preview.plan.receipt, approvals: [...S.approvals], checkpoint: null, effects: [...S.selected] });
-      go('/s/' + id + '/recovery');
+      const started = await post('/api/ui/recovery/start', { session: id, receipt: S.preview.plan.receipt, approvals: [...S.approvals], checkpoint: null, effects: [...S.selected] });
+      go('/s/' + id + '/recovery?run=' + encodeURIComponent(started.run || ''));
     } catch (e) { S.error = e.message; S.busy = false; refreshPlan(); }
   }
 

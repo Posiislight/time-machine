@@ -31,7 +31,11 @@ export async function recoveryScreen({ params, query }) {
   async function load() {
     const [session, progress, result, audit] = await Promise.all([get('/api/ui/session', { id }), get('/api/ui/progress', { id }), get('/api/ui/recovery/result', { id }), get('/api/ui/audit', { id })]);
     S.session = session; S.progress = progress; S.result = result; S.audit = audit.events;
-    S.mode = result.running || (progress.steps.length && !progress.finished && !result.report) ? 'progress' : result.report ? 'report' : 'none';
+    // a run opened from the preview shows only that run: never the result of an earlier one
+    const mine = !query.run || result.run_id === query.run;
+    if (!mine) S.mode = result.running ? 'progress' : 'none';
+    else if (result.error && !result.running) S.mode = 'error';
+    else S.mode = result.running || (progress.steps.length && !progress.finished && !result.report) ? 'progress' : result.report ? 'report' : 'none';
   }
 
   const effects = () => S.session.effects;
@@ -75,7 +79,7 @@ export async function recoveryScreen({ params, query }) {
     const list = h('div', { class: 'ops' }, p.steps.map((st, i) => h('div', { class: ['op', st.state === 'running' && 'on'] },
       h('span', { class: 'op-ico' }, stepIcon(st.state)),
       h('div', { class: 'op-body' },
-        h('div', { class: 'op-line' }, h('span', { class: 'faint mono' }, String(i + 1)), h('strong', null, st.detail || st.step), h('span', { class: 'grow' }),
+        h('div', { class: 'op-line' }, h('span', { class: 'faint mono' }, String(i + 1)), h('strong', { title: st.detail }, st.title || st.detail || st.step), h('span', { class: 'grow' }),
           h('span', { class: ['mono', 'op-state', RESTORED.includes(st.state) ? 'ok' : st.state === 'queued' || st.state === 'running' ? '' : 'bad'] }, (st.seconds ? st.seconds + ' s · ' : '') + stateText(st.state))),
         st.how || st.seq ? h('div', { class: 'op-how mono' }, icon('corner-down-right', 11), h('span', null, [st.how, st.seq ? 'undoes #' + st.seq : null].filter(Boolean).join(' · '))) : null))));
     const chips = p.fields.length ? h('div', { class: 'vp' }, h('span', { class: 'eyebrow' }, 'Verification progress'),
@@ -108,6 +112,9 @@ export async function recoveryScreen({ params, query }) {
       S.busy = true; render();
       try { if (name) await post('/api/ui/branch/activate', { session: id, name }); await post('/api/ui/session/resume', { session: id }); go('/s/' + id); } catch (e) { S.error = e.message; S.busy = false; render(); }
     };
+    const outcome = rep.outcome ? h('div', { class: 'outcome tone-' + rep.outcome.tone, role: 'status' }, icon(rep.outcome.tone === 'ok' ? 'shield-check' : 'triangle-alert', 16),
+      h('div', { class: 'outcome-text' }, h('strong', null, rep.outcome.text),
+        rep.outcome.refreshed === true ? h('span', null, 'The page in the agent browser was reloaded.') : rep.outcome.refreshed === false ? h('span', null, 'The page could not be reloaded; use Reload live view on the workspace.') : null)) : null;
     const head = h('div', { class: ['rec-head', 'banner', 'tone-' + tone] },
       h('span', { class: 'shield' }, icon(verifiedAll ? 'shield-check' : 'shield-alert', 22)),
       h('div', { class: 'grow' }, h('div', { class: 'rec-title' }, h('h1', null, rep.headline), pill(OUTCOME_PILL[rep.state] || rep.state, tone)), h('p', null, summary)),
@@ -148,7 +155,7 @@ export async function recoveryScreen({ params, query }) {
           h('p', { class: 'muted small' }, 'A rollback is only labelled restored when every check was read back from the live site. Checks that can’t be read are reported as unverified.')],
       rep.unverified_note ? h('div', { class: 'callout tone-warn note-end' }, icon('circle-help', 14), h('div', { class: 'callout-text' }, h('span', null, rep.unverified_note))) : null);
     if (rep.demo) bodyRight.appendChild(h('p', { class: 'muted small' }, 'Recorded demo: this recovery was simulated from the recording. Nothing was sent to any website.'));
-    return [head, h('div', { class: 'rec-split report' }, bodyLeft, bodyRight)];
+    return [outcome ? h('div', { class: 'pad' }, outcome) : null, head, h('div', { class: 'rec-split report' }, bodyLeft, bodyRight)];
   }
 
   function choose(key) {
@@ -173,9 +180,10 @@ export async function recoveryScreen({ params, query }) {
     setTop({ title: s.title, status: s.status, mode: s.title.startsWith('[Demo]') ? 'Recorded demo' : null, sessionId: id, branches: s.branches.length });
     mount(left, historyColumn({ title: 'Execution history', effects: effects(), tags: tags(), selected: null }));
     const body = S.mode === 'progress' ? progressView() : S.mode === 'report' ? reportView()
+      : S.mode === 'error' ? [h('div', { class: 'rec-empty' }, callout('bad', 'The recovery did not run', S.result.error, 'triangle-alert'), button('Back to the workspace', { onClick: () => go('/s/' + id) }))]
       : [h('div', { class: 'rec-empty' }, emptyState('No recovery has run for this session yet.', 'history'), button('Back to the workspace', { onClick: () => go('/s/' + id) }))];
     mount(main, body);
-    mount(tl, timeline(s.checkpoints, effects(), s.branches, null, { reverted: undone(), onSelect: e => go('/s/' + id + '?a=' + e.id) }));
+    mount(tl, timeline(s.checkpoints, effects(), s.branches, null, { reverted: undone(), position: s.position && s.position.seq, onSelect: e => go('/s/' + id + '?a=' + e.id) }));
     S.json = JSON.stringify([S.mode, s, S.progress, S.result && S.result.report, S.frame, S.audit.length]);
   }
 

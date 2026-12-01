@@ -55,7 +55,7 @@ export async function rollbackScreen({ params, query }) {
     return h('li', { class: 'seq' },
       h('span', { class: 'seq-n' }, String(i + 1)),
       h('div', { class: 'seq-body' },
-        h('div', { class: 'seq-line' }, h('span', { class: 'mono faint' }, '#' + pad(s.seq)), h('strong', null, s.detail), h('span', { class: 'grow' }), stepBadge(s)),
+        h('div', { class: 'seq-line' }, h('span', { class: 'mono faint' }, '#' + pad(s.seq)), h('strong', { title: s.detail }, s.title || s.detail), h('span', { class: 'grow' }), stepBadge(s)),
         s.how ? h('div', { class: 'seq-how mono' }, icon('corner-down-right', 11), h('span', null, s.how)) : null,
         s.reversibility === 'conditional' ? h('div', { class: 'seq-note warn' }, 'Reversal is conditional: it only runs while the current values are what the agent left, and the app may still refuse it.') : null,
         s.source === 'unsupported' ? h('div', { class: 'seq-note bad' }, s.note || 'No way to reverse this action was found; a person may need to undo it in the app.') : null,
@@ -65,10 +65,10 @@ export async function rollbackScreen({ params, query }) {
 
   const unchanged = view.unchanged.length ? h('section', { class: 'rb-sec' }, h('span', { class: 'eyebrow' }, 'Stays unchanged'),
     h('div', { class: 'stay' }, view.unchanged.map(u => h('div', { class: 'stay-row' }, icon('circle-check', 14, 'var(--tx-2)'), h('span', { class: 'mono faint' }, '#' + pad(u.seq)),
-      h('span', { class: 'grow' }, u.detail), h('span', { class: 'faint' }, u.reason))))) : null;
+      h('span', { class: 'grow', title: u.detail }, u.title || u.detail), h('span', { class: 'faint' }, u.reason))))) : null;
 
   const irreversible = view.kept.length ? h('section', { class: 'rb-sec' }, h('span', { class: 'eyebrow bad' }, 'Irreversible external side effect'),
-    view.kept.map(k => h('div', { class: 'callout tone-bad' }, icon('mail', 15), h('div', { class: 'callout-text' }, h('strong', null, k.detail),
+    view.kept.map(k => h('div', { class: 'callout tone-bad' }, icon('mail', 15), h('div', { class: 'callout-text' }, h('strong', null, k.title || k.detail),
       h('span', null, `Recorded at #${pad(k.seq)}${k.at ? ' · ' + k.at : ''}. A rollback cannot undo it — it stays as it is and is never replayed.`),
       h('a', { class: 'link', href: '#/s/' + id + '/irreversible?effect=' + encodeURIComponent(k.effect) }, 'Compensation options'))))) : null;
 
@@ -118,8 +118,8 @@ export async function rollbackScreen({ params, query }) {
   async function confirm() {
     busy = true; refreshFoot(); error.textContent = '';
     try {
-      await post('/api/ui/recovery/start', { session: id, receipt: plan.receipt, approvals: [...approvals], checkpoint: query.checkpoint || null, effects });
-      go('/s/' + id + '/recovery' + (query.onto ? '?branch=' + encodeURIComponent(query.onto) : ''));
+      const started = await post('/api/ui/recovery/start', { session: id, receipt: plan.receipt, approvals: [...approvals], checkpoint: query.checkpoint || null, effects });
+      go('/s/' + id + '/recovery?run=' + encodeURIComponent(started.run || '') + (query.onto ? '&branch=' + encodeURIComponent(query.onto) : ''));
       return 'quiet';
     } catch (e) { error.textContent = e.message; busy = false; refreshFoot(); return false; }
   }

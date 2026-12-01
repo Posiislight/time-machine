@@ -4,19 +4,24 @@ import logging
 import os
 import re
 import threading
+import time
+import uuid
 from datetime import datetime
 from urllib.parse import urlparse
 
 import demo
+import outcomes
+import probes
 import undo as undo_rules
 from autorun import AutoRun
+from branches import Branches
 from live import Live
 
 log = logging.getLogger(__name__)
 
 REVIEW_STATES = ('Partially restored', 'Failed', 'Conflict detected', 'Uncertain')
 RESTORED = ('Confirmed restored', 'Reported successful')
-AUDIT_KINDS = ('session_', 'recovery_', 'compensation_', 'discrepancy_', 'irreversible_', 'branch_', 'rewound', 'undone', 'continuation')
+AUDIT_KINDS = ('session_', 'recovery_', 'compensation_', 'discrepancy_', 'irreversible_', 'branch_', 'rewound', 'undone', 'continuation', 'page_refresh')
 TIER_LABEL = {'service': 'API', 'page': 'DOM', 'manual': 'Manual', 'none': '—'}
 
 
@@ -57,6 +62,45 @@ def _narrative(effect, order):
     return ' '.join(parts)
 
 
+FIELD_NAMES = {'shipping': 'Shipping', 'address': 'Delivery address', 'coupon': 'Coupon', 'subtotal': 'Subtotal', 'total': 'Total'}
+NO_CHANGE_TITLE = 'Looked at the page / navigated'
+
+
+def humanize(key):
+    """'store:cart:item:paper:qty' -> 'Paper quantity', 'store:cart:shipping' -> 'Shipping'."""
+    parts = str(key).split(':')
+    if parts and parts[0] == 'store':
+        parts = parts[1:]
+    if parts and parts[0] == 'cart':
+        parts = parts[1:]
+    if len(parts) >= 3 and parts[0] == 'item':
+        return parts[1].replace('-', ' ').replace('_', ' ').capitalize() + ' ' + {'qty': 'quantity'}.get(parts[-1], parts[-1])
+    name = ':'.join(parts)
+    return FIELD_NAMES.get(name) or name.replace('-', ' ').replace('_', ' ').capitalize()
+
+
+def _name(key):
+    return humanize(key) if str(key).startswith('store:') else key
+
+
+def state_changes(effect):
+    """[(field name, before, after)] for the fields a store-probed step really changed (derived totals left out)."""
+    changed, before, after = effect.get('changed') or {}, effect.get('before') or {}, effect.get('after') or {}
+    return [(humanize(k), before.get(k), after.get(k)) for k in sorted(changed) if changed[k] == 'state' and str(before.get(k)) != str(after.get(k))]
+
+
+def effect_title(effect):
+    """Short title from what the step actually did; the agent's own text (written before the action) stays secondary."""
+    if effect.get('tool') or (effect.get('source') or (effect.get('probe') or {}).get('source')) != 'store' or effect['status'] not in ('completed', 'undone'):   # recorded demos and MCP tools describe themselves
+        return effect['detail']
+    moves = []
+    for name, was, now in state_changes(effect):
+        moves.append(f'Changed {name} {_show(was)} → {_show(now)}' if name.endswith('quantity') else f'Set {name} to {_show(now)}')
+    if not moves:
+        return NO_CHANGE_TITLE
+    return moves[0] if len(moves) == 1 else '; '.join(moves[:2]) + (f' and {len(moves) - 2} more' if len(moves) > 2 else '')
+
+
 def _seconds(started, ended=None):
     try:
         begin = datetime.fromisoformat(started)
@@ -86,8 +130,8 @@ def _host(effects):
 
 
 class UiApi:
-    def __init__(self, rt, live=None):
-        self.rt, self._live = rt, live
+    def __init__(self, rt, live=None, refresh_wait=1.5):
+        self.rt, self._live, self.refresh_wait = rt, live, refresh_wait
         self._jobs, self._lock = {}, threading.Lock()
         self._auto = None
 
@@ -160,7 +204,7 @@ class UiApi:
         state = self.rt['sessions'].state(sid)
         marks = self.rt['branches'].checkpoints(sid)
         tag = {m['position']: f"C{m['ordinal']}" for m in reversed(marks)}
-        effects = [{'id': e['id'], 'seq': e['seq'], 'tool': e.get('tool') or e['kind'], 'description': e['detail'],
+        effects = [{'id': e['id'], 'seq': e['seq'], 'tool': e.get('tool') or e['kind'], 'description': e['detail'], 'title': effect_title(e),
                     'reversibility': undo_rules.classify(e), 'status': e['status'], 'checkpoint': tag.get(i + 1),
                     'time': (e.get('response') or {}).get('demo_time') or '',
                     'flagged': e['status'] in ('not_completed', 'unknown', 'awaiting_approval')
@@ -169,7 +213,8 @@ class UiApi:
         return {'id': sid, 'title': state['document']['title'], 'status': self._status(sid, state['events']), 'host': _host(state['effects']),
                 'control': self.rt['control'].get(sid), 'effects': effects, 'checkpoints': marks,
                 'dependencies': [list(p) for p in undo_rules.edges(state['effects'])],
-                'branches': self.rt['branches'].list(sid), 'chat': self.rt['chat'].list(sid)}
+                'branches': self.rt['branches'].list(sid), 'chat': self.rt['chat'].list(sid), 'outcome': self._outcome(state),
+                'position': self._position(state, marks)}
 
     def action(self, sid, eid):
         state = self.rt['sessions'].state(sid)
@@ -185,13 +230,69 @@ class UiApi:
         keys = set(effect.get('before') or {}) | set(effect.get('after') or {})
         order = order_fields(sorted(keys), effect['detail'])
         kind = undo_rules.classify(effect)
-        return {'what': effect['detail'], 'narrative': _narrative(effect, order), 'order': order,
+        return {'what': effect['detail'], 'title': effect_title(effect), 'reasoning': effect['detail'], 'narrative': _narrative(effect, order), 'order': order,
                 'before': effect.get('before'), 'after': effect.get('after'),
                 'reversibility': kind, 'inverse': effect.get('inverse'), 'dependencies': deps,
                 'flag': (effect.get('response') or {}).get('flag'),
                 'evidence': [v for v in state['verifications'] if v['effect'] == eid],
                 'compensations': self.rt['compensations'].for_effect(sid, eid),
                 'irreversible': self._irreversible(effect, state['events']) if kind == 'irreversible' else None, 'raw': effect}
+
+    @staticmethod
+    def _position(state, marks):
+        """Where the world is now: the last action still in effect (undone and failed ones are not), or the checkpoint a rewind went back to."""
+        effects = state['effects']
+        last = max((i for i, e in enumerate(effects) if e['status'] not in ('undone', 'not_completed')), default=-1)
+        rewound, mark_id = state.get('parent'), None
+        if rewound:
+            at = Branches._positions(state['events']).get(rewound)
+            if at is not None:
+                last, mark_id = min(last, at - 1), rewound
+        if mark_id is None:
+            mark_id = next((m['id'] for m in marks if m['position'] == last + 1), None)
+        return {'seq': last + 1, 'effect': effects[last]['id'] if last >= 0 else None, 'checkpoint': mark_id,
+                'title': effect_title(effects[last]) if last >= 0 else None}
+
+    @staticmethod
+    def _outcome(state):
+        """Plain-language result of the latest recovery run, for the banner (None before any run)."""
+        events = state['events']
+        runs = [e for e in events if e['kind'] == 'recovery_run']
+        if not runs:
+            return None
+        run = runs[-1]
+        began = max((e['seq'] for e in events if e['kind'] == 'recovery_started' and e['seq'] < run['seq']), default=0)
+        final = {}
+        for e in events:
+            if began < e['seq'] < run['seq'] and e['kind'] == 'recovery_step':
+                d = _detail(e)
+                if d.get('state') != 'running':
+                    final[d['step']] = d
+        by_id = {e['id']: e for e in state['effects']}
+        undone, left = [], []
+        for d in final.values():
+            eff = by_id.get(d.get('effect'))
+            if not eff:
+                continue
+            moves = [f'{name} is back to {_show(was)}' for name, was, _ in state_changes(eff)]
+            (undone if d['state'] in RESTORED else left).append((eff, moves or [effect_title(eff)]))
+        left += [(by_id[x.split(':')[0]], [effect_title(by_id[x.split(':')[0]])]) for x in _detail(run).get('remaining', []) if x.split(':')[0] in by_id]
+        began_at = next((e['created'] for e in events if e['seq'] == began), '')
+        checks = []
+        for eff, _ in undone:
+            mine = [v for v in state['verifications'] if v['effect'] == eff['id'] and v['created'] >= began_at]
+            checks.append(mine[-1] if mine else None)
+        in_store = bool(checks) and all(v and v['result'] == 'match' and v['source'] == 'store' for v in checks)
+        said = lambda items: '; '.join(dict.fromkeys(m for _, moves in items for m in moves))
+        if undone and not left:
+            text = 'Undone: ' + said(undone) + (' (checked in the store)' if in_store else '')
+        elif left:
+            text = 'Not undone: ' + said(left) + ('. Undone: ' + said(undone) if undone else '')
+        else:
+            text = 'Nothing was undone'
+        after = [e for e in events if e['seq'] > run['seq']]
+        refreshed = True if any(e['kind'] == 'page_refreshed' for e in after) else False if any(e['kind'] == 'page_refresh_failed' for e in after) else None
+        return {'run': f"rcv_{run['seq']:04x}", 'tone': 'ok' if undone and not left else 'warn', 'text': text, 'finished': run['created'], 'refreshed': refreshed}
 
     @staticmethod
     def _irreversible(effect, events):
@@ -238,9 +339,9 @@ class UiApi:
             e = by_id[s['effect']]
             how = (f"{s['call']['tool']}({', '.join(f'{k}={v}' for k, v in sorted((s['call'].get('args') or {}).items()))})"
                    if s.get('call') else ' · '.join(f'{k} ← {_show(v)}' for k, v in (s.get('expected_changes') or {}).items() if v is not None))
-            steps.append({**s, 'seq': number[e['id']], 'tool': e.get('tool') or e['kind'], 'reversibility': undo_rules.classify(e),
+            steps.append({**s, 'title': effect_title(e), 'seq': number[e['id']], 'tool': e.get('tool') or e['kind'], 'reversibility': undo_rules.classify(e),
                           'how': how, 'inverse': e.get('inverse')})
-        kept = [{**k, 'seq': number.get(k['effect']), 'tool': (by_id.get(k['effect']) or {}).get('tool'),
+        kept = [{**k, 'title': effect_title(by_id[k['effect']]) if k['effect'] in by_id else None, 'seq': number.get(k['effect']), 'tool': (by_id.get(k['effect']) or {}).get('tool'),
                  'at': ((by_id.get(k['effect']) or {}).get('response') or {}).get('demo_time')} for k in plan.get('kept', [])]
         moving = {s['effect'] for s in steps} | {k['effect'] for k in kept} | set(plan.get('cancel', []))
         scope = [e for e in everything[mark['position']:] if e['id'] not in moving] if mark else []
@@ -249,7 +350,7 @@ class UiApi:
             reason = ('did not complete · nothing to undo' if e['status'] == 'not_completed'
                       else 'waiting for approval · has not run' if e['status'] == 'awaiting_approval'
                       else 'read-only · no state to undo' if undo_rules.classify(e) == 'read-only' else 'independent · replayed onto ' + (f"C{mark['ordinal']}"))
-            unchanged.append({'effect': e['id'], 'seq': number[e['id']], 'detail': e['detail'], 'reason': reason})
+            unchanged.append({'effect': e['id'], 'seq': number[e['id']], 'detail': e['detail'], 'title': effect_title(e), 'reason': reason})
         # expected state: what each field reads now, and what the reversed (earliest) before-state puts back
         now, back, owner = {}, {}, {}
         for e in everything:
@@ -260,9 +361,9 @@ class UiApi:
                 for k in order_fields(sorted(e.get('changed') or {}), e['detail']):
                     if k not in back:
                         back[k], owner[k] = (e.get('before') or {}).get(k), e['id']
-        rows = [{'field': k, 'now': now.get(k), 'after': back[k], 'owner': owner[k],
+        rows = [{'field': _name(k), 'now': now.get(k), 'after': back[k], 'owner': owner[k],
                  'tone': 'warn' if undo_rules.classify(by_id[owner[k]]) == 'conditional' else 'ok'} for k in back]
-        same = [{'field': k, 'now': v, 'after': v, 'owner': None, 'tone': 'neutral'} for k, v in now.items() if k not in back]
+        same = [{'field': _name(k), 'now': v, 'after': v, 'owner': None, 'tone': 'neutral'} for k, v in now.items() if k not in back]
         scoped = [by_id[i] for i in (plan.get('effects') or [])]
         target = None
         if mark:
@@ -296,7 +397,9 @@ class UiApi:
                 finished = e['created']
         job = self._jobs.get(sid)
         planned = job['steps'] if job and job.get('steps') else []
-        numbers = {e['id']: (i + 1, e['detail']) for i, e in enumerate(self.rt['sessions'].effects(sid))}
+        all_effects = self.rt['sessions'].effects(sid)
+        by_eff = {e['id']: e for e in all_effects}
+        numbers = {e['id']: (i + 1, e['detail']) for i, e in enumerate(all_effects)}
         ordered = [p['id'] for p in planned] + [k for k in seen if k not in {p['id'] for p in planned}]
         info = {p['id']: p for p in planned}
         rows = []
@@ -304,7 +407,7 @@ class UiApi:
             s = seen.get(sid_step) or {'step': sid_step, 'effect': info[sid_step]['effect'], 'state': 'queued', 'seconds': 0}
             eff = s.get('effect') or (info.get(sid_step) or {}).get('effect')
             seq, detail = numbers.get(eff, (None, (info.get(sid_step) or {}).get('detail', '')))
-            rows.append({**s, 'seq': seq, 'detail': detail, 'how': (info.get(sid_step) or {}).get('how', '')})
+            rows.append({**s, 'seq': seq, 'detail': detail, 'title': effect_title(by_eff[eff]) if eff in by_eff else detail, 'how': (info.get(sid_step) or {}).get('how', '')})
         started = events[start]['created']
         args = (job or {}).get('args') or {}
         mark = next((m for m in self.rt['branches'].checkpoints(sid) if m['id'] == args.get('checkpoint')), None)
@@ -326,7 +429,7 @@ class UiApi:
             job = self._jobs.get(sid)
             if job and job['running']:
                 raise ValueError('Recovery already running')
-            job = {'running': True, 'result': None, 'error': None, 'args': {'checkpoint': checkpoint, 'effects': list(effects or [])},
+            job = {'id': uuid.uuid4().hex[:12], 'running': True, 'result': None, 'error': None, 'args': {'checkpoint': checkpoint, 'effects': list(effects or [])},
                    'steps': [], 'fields': []}
             try:   # what the progress screen shows as queued; the executor rebuilds the same plan and checks the receipt
                 view = self.rollback_preview(sid, checkpoint, effects)['view']
@@ -340,23 +443,56 @@ class UiApi:
                                              daemon=True)
             self._jobs[sid] = job
         job['thread'].start()
-        return {'started': True}
+        return {'started': True, 'run': job['id']}
 
     def _run(self, executor, sid, job, receipt, approvals, checkpoint, effects):
         try:
             job['result'] = executor.run(sid, receipt, approvals, checkpoint, effects)
+            self.refresh_after(sid, job['result'])
         except Exception as error:   # shown to the person through recovery_result; never raised into the thread
             log.exception('Recovery run failed')
             job['error'] = str(error)
         finally:
             job['running'] = False
 
+    def refresh_after(self, sid, result):
+        """Reload the agent's page after real recovery steps changed the store behind it. Never raises, never changes the result."""
+        try:
+            if self._is_demo(sid) or (result or {}).get('demo'):
+                return None
+            by_id = {e['id']: e for e in self.rt['sessions'].effects(sid)}
+            touched = [s for s in (result or {}).get('steps', []) if s.get('state') in outcomes.RESTORED
+                       and ((by_id.get(s.get('effect')) or {}).get('probe') or {}).get('source') == 'store']
+            return self.live_refresh(sid) if touched and self._computer(sid) else None
+        except Exception:   # a refresh problem must not look like a recovery problem
+            log.exception('Page refresh after recovery failed')
+            return None
+
+    def live_refresh(self, sid):
+        """Reload the page on the session's computer (F5, ctrl+r as the fallback) and record how it went."""
+        computer = self._computer(sid)
+        if not computer:
+            return {'ok': False, 'reason': 'No computer is attached to this session'}
+        reason = None
+        for key in ('F5', 'ctrl+r'):
+            try:
+                self.live.action(computer, {'action': 'key', 'text': key})
+                if self.refresh_wait:
+                    time.sleep(self.refresh_wait)
+                self.rt['sessions'].record(sid, 'page_refreshed', {'key': key})
+                return {'ok': True, 'reason': None}
+            except (ValueError, OSError) as error:
+                reason = str(error) or type(error).__name__
+        self.rt['sessions'].record(sid, 'page_refresh_failed', {'reason': reason})
+        return {'ok': False, 'reason': reason}
+
     def recovery_result(self, sid):
         job = self._jobs.get(sid)
         if not job:
-            return {'running': False, 'result': None, 'error': None, 'report': self._report(sid, None)}
-        return {'running': job['running'], 'result': job['result'], 'error': job['error'],
-                'report': None if job['running'] else self._report(sid, job)}
+            return {'running': False, 'run_id': None, 'result': None, 'error': None, 'report': self._report(sid, None)}
+        failed = not job['running'] and job['result'] is None   # it never produced a run: an older report is not its result
+        return {'running': job['running'], 'run_id': job['id'], 'result': job['result'], 'error': job['error'],
+                'report': None if job['running'] or failed else self._report(sid, job)}
 
     def _report(self, sid, job):
         """Expected-vs-actual table, failed operation and options for the last finished recovery (screens 08 and 09)."""
@@ -368,6 +504,8 @@ class UiApi:
             return None
         run, began = _detail(runs[-1]), events[start]
         result = (job or {}).get('result') or {}
+        if [[x['step'], x['state']] for x in result.get('steps', [])] != [list(x) for x in run.get('steps', [])]:
+            result, job = {}, None   # that job's result belongs to another run
         numbers = {e['id']: i + 1 for i, e in enumerate(state['effects'])}
         by_id = {e['id']: e for e in state['effects']}
         steps = {s['step']: s for s in result.get('steps', [])}
@@ -388,16 +526,16 @@ class UiApi:
             source = TIER_LABEL.get((check or {}).get('tier'), '—')
             if detail:
                 for item in detail:
-                    rows.append({'field': item.get('key'), 'expected': item.get('expected'), 'actual': item.get('actual'), 'source': source,
+                    rows.append({'field': _name(item.get('key')), 'expected': item.get('expected'), 'actual': item.get('actual'), 'source': source,
                                  'result': 'match' if item.get('ok') else 'mismatch', 'seq': numbers.get(d['effect']), 'step': step_id})
             elif d['state'] not in RESTORED:
-                rows += [{'field': k, 'expected': (eff.get('before') or {}).get(k), 'actual': 'unreadable', 'source': source,
+                rows += [{'field': _name(k), 'expected': (eff.get('before') or {}).get(k), 'actual': 'unreadable', 'source': source,
                           'result': 'unverified', 'seq': numbers.get(d['effect']), 'step': step_id} for k in sorted(eff.get('changed') or {})]
         reached = {sid_step for sid_step, _ in done}
         for left in run.get('remaining', []):
             effect_id = left.split(':')[0]
             eff = by_id.get(effect_id) or {}
-            rows += [{'field': k, 'expected': (eff.get('before') or {}).get(k), 'actual': 'not reached', 'source': '—', 'result': 'unverified',
+            rows += [{'field': _name(k), 'expected': (eff.get('before') or {}).get(k), 'actual': 'not reached', 'source': '—', 'result': 'unverified',
                       'seq': numbers.get(effect_id), 'step': left} for k in sorted(eff.get('changed') or {})]
         latest = {}
         for r in rows:   # one row per field: the last step to touch it decides what the field is now
@@ -412,6 +550,7 @@ class UiApi:
             eff = by_id.get(d['effect']) or {}
             sim = (eff.get('response') or {}).get('simulate') or {}
             failed.append({'step': step_id, 'order': int(step_id.rsplit(':', 1)[1]) + 1, 'seq': numbers.get(d['effect']), 'detail': eff.get('detail'),
+                           'title': effect_title(eff) if eff else None,
                            'state': d['state'], 'evidence': (steps.get(step_id) or {}).get('evidence') or sim.get('note'),
                            'http': sim.get('http'), 'request': sim.get('request'), 'response': sim.get('response')})
         succeeded = len([1 for _, d in done if d['state'] in RESTORED])
@@ -439,8 +578,18 @@ class UiApi:
                 'unverified_note': (f"{unverified_fields[0]['field']} could not be read. Unverified is not the same as restored — reconnect the account to check it."
                                     if unverified_fields else None),
                 'interrupted': next((k[9:] for k in ('recovery_paused', 'recovery_aborted') if any(e['kind'] == k for e in events[start:])), None),
-                'args': args, 'evidence': [{'detail': s['detail'], 'state': s['state'], 'text': s.get('evidence')} for s in result.get('steps', [])],
+                'args': args, 'outcome': self._outcome(state), 'run_id': (job or {}).get('id'),
+                'evidence': [self._evidence(state, by_id, step_id, d, steps, began['created']) for step_id, d in done],
                 'demo': bool(result.get('demo')) or self._is_demo(sid)}
+
+    @staticmethod
+    def _evidence(state, by_id, step_id, d, steps, since):
+        eff = by_id.get(d['effect']) or {}
+        text = (steps.get(step_id) or {}).get('evidence')
+        if not text and d['state'] in RESTORED:
+            checks = [v for v in state['verifications'] if v['effect'] == d['effect'] and v['created'] >= since and v['result'] == 'match']
+            text = probes.evidence(checks[-1]['source'], checks[-1]['detail'] or []) if checks and checks[-1]['detail'] else 'Reversed'
+        return {'detail': effect_title(eff) if eff else d['effect'], 'state': d['state'], 'text': text}
 
     def accept_discrepancy(self, sid, note):
         if not isinstance(note, str) or len(note.strip()) < 3 or len(note) > 1000:

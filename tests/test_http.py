@@ -110,6 +110,8 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(self.request('/api/ui/branch',{'session':sid,'name':'Bad Name','checkpoint':'x'})[0],400)
             self.assertEqual(self.request('/api/ui/progress?id='+sid)[1]['total'],0)
             self.assertFalse(self.request('/api/ui/live/frame?id='+sid)[1]['connected'])
+            self.assertEqual(self.request('/api/ui/live/refresh',{'session':sid},token=False)[0],403)
+            self.assertFalse(self.request('/api/ui/live/refresh',{'session':sid})[1]['ok'])
             self.assertEqual(self.request('/api/ui/branches?id='+sid)[1]['branches'][0]['name'],'main')
             self.assertEqual(self.request('/api/ui/nothing')[0],404)
             status,scenarios=self.request('/api/ui/demo/scenarios')

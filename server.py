@@ -149,6 +149,7 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/ui/session/abort':lambda:ui.abort(sid),
                         '/api/ui/recovery/start':lambda:ui.recovery_start(sid,b['receipt'],b.get('approvals') or [],b.get('checkpoint'),b.get('effects')),
                         '/api/ui/chat':lambda:ui.chat(sid,b['text']),
+                        '/api/ui/live/refresh':lambda:ui.live_refresh(sid),
                         '/api/ui/autorun/start':lambda:ui.autorun_start(sid,b['task'],b.get('max_steps')),
                         '/api/ui/autorun/stop':lambda:ui.autorun_stop(sid),
                         '/api/ui/branch':lambda:ui.create_branch(sid,b['name'],b['checkpoint'],b.get('prompt',''),b.get('mode','only')),

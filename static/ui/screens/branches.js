@@ -4,7 +4,7 @@ import { icon } from '../icons.js';
 import { get, post } from '../api.js';
 import { setTop } from '../shell.js';
 import { go } from '../router.js';
-import { button, chip, iconButton, tabs, reversibility, timelineNode, nodeKind, nowIndex, emptyState } from '../components.js';
+import { button, chip, iconButton, tabs, reversibility, timelineNode, nodeKind, nowIndex, positionIndex, emptyState, UNDO_MARKS } from '../components.js';
 import { pad, plural, callout } from './common.js';
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -64,7 +64,13 @@ export async function branchesScreen({ params, query }) {
     const X = i => x0 + i * step;
     const svg = s('svg', { viewBox: `0 0 ${W} 300`, width: W, height: 300, class: 'tl-svg br-graph', role: 'img', 'aria-label': 'Checkpoint graph' });
     const now = nowIndex(list);
-    svg.appendChild(s('path', { d: `M 40 ${yMain} L ${X(list.length - 1) + 20} ${yMain}`, stroke: 'var(--info)', 'stroke-width': 2, fill: 'none' }));
+    const here = S.data.position ? S.data.position.seq - 1 : positionIndex(list);
+    const hereX = here >= 0 ? X(here) : 40;
+    if (here < list.length - 1) {
+      svg.appendChild(s('rect', { x: hereX + step / 2, y: 0, width: Math.max(W - hereX - step / 2, 0), height: 300, fill: 'rgba(0,0,0,.38)', class: 'tl-shade' }));
+    }
+    svg.appendChild(s('path', { d: `M 40 ${yMain} L ${hereX} ${yMain}`, stroke: 'var(--info)', 'stroke-width': 2, fill: 'none' }));
+    svg.appendChild(s('path', { d: `M ${hereX} ${yMain} L ${X(list.length - 1) + 20} ${yMain}`, stroke: 'var(--line-2)', 'stroke-width': 2, 'stroke-dasharray': '3 3', fill: 'none' }));
     const text = (x, y, t, cls, anchor = 'start') => { const el = s('text', { x, y, class: 'tl-text ' + cls, 'text-anchor': anchor }); el.textContent = t; return el; };
     S.data.branches.filter(b => b.name !== 'main').forEach((b, k) => {
       const cp = S.data.checkpoints.find(c => c.id === b.checkpoint);
@@ -81,7 +87,10 @@ export async function branchesScreen({ params, query }) {
     list.forEach((e, i) => {
       const cp = S.data.checkpoints.find(c => c.position - 1 === i);
       const kind = nodeKind(e, i, now);
-      svg.appendChild(timelineNode(kind === 'current' ? 'current' : kind, X(i), yMain, {}));
+      const dot = timelineNode(kind, X(i), yMain, {});
+      dot.appendChild(s('title', {}, `#${pad(i + 1)} · ${e.title || e.description} — ${UNDO_MARKS[kind].label}`));
+      if (i > here) dot.setAttribute('opacity', '.5');
+      svg.appendChild(dot);
       svg.appendChild(text(X(i) - 8, yMain + 26, pad(i + 1), 'tl-faint'));
       if (cp) {
         const picked = cp.id === S.checkpoint;
@@ -95,10 +104,18 @@ export async function branchesScreen({ params, query }) {
       }
     });
     svg.appendChild(text(X(list.length - 1) + 22, yMain + 4, 'main', 'tl-strong'));
+    if (list.length) {
+      const label = here === now ? 'NOW · you are here' : 'YOU ARE HERE', w = here === now ? 124 : 96;
+      svg.appendChild(s('rect', { x: hereX - 1.5, y: 70, width: 3, height: 160, fill: 'var(--info)' }));
+      svg.appendChild(s('rect', { x: hereX - w / 2, y: 52, width: w, height: 18, rx: 3, fill: 'var(--info)' }));
+      svg.appendChild(text(hereX, 65, label, 'tl-inv', 'middle'));
+    }
+    const where = h('div', { class: 'tl-where' }, !list.length ? 'Nothing has happened yet.' : here < 0 ? 'You are at the start: no step is in effect.'
+      : `You are at step #${pad(here + 1)}: ${list[here].title || list[here].description}` + (here < list.length - 1 ? ` · ${list.length - 1 - here} later step${list.length - 1 - here === 1 ? '' : 's'} not in effect (undone)` : ''));
     const cp = mark(), at = cp && effectAt(cp.position);
     const tip = cp && at ? h('div', { class: 'br-tip' }, h('div', null, h('span', { class: 'ckpt-diamond' }), h('strong', null, 'Branch point · C' + cp.ordinal)),
       h('span', { class: 'muted' }, `After #${pad(cp.position)}${at.time ? ' · ' + at.time : ''} · ${at.tool}`), h('span', { class: 'muted' }, at.description)) : null;
-    return h('div', { class: 'br-graph-wrap' }, h('div', { class: 'tl-track' }, svg), tip);
+    return h('div', { class: 'br-graph-wrap' }, h('div', { class: 'tl-track' }, svg), where, tip);
   }
 
   function checkpointList() {

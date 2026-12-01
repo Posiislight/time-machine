@@ -74,7 +74,7 @@ export function historyColumn(opts) {
     checked ? h('span', { class: ['act-check', on && 'on'] }, on ? icon('check', 11) : null) : null,
     h('span', { class: 'act-ico' }, icon(glyph, 15, color)),
     h('span', { class: 'act-main' },
-      h('span', { class: 'act-line' }, h('span', { class: 'act-title', title: e.description }, e.description), h('span', { class: 'act-time' }, e.time === 'queued' || !e.time ? (e.status === 'completed' ? '' : 'queued') : e.time)),
+      h('span', { class: 'act-line' }, h('span', { class: 'act-title', title: e.description }, e.title || e.description), h('span', { class: 'act-time' }, e.time === 'queued' || !e.time ? (e.status === 'completed' ? '' : 'queued') : e.time)),
       h('span', { class: 'act-meta' }, h('span', null, '#' + pad(i + 1)), h('span', { class: 'tool' }, e.tool), reversibility(e.reversibility),
         e.checkpoint ? checkpointTag(e.checkpoint) : null, tag ? chip(tag.label, tag.tone || 'neutral', tag.icon || null) : null)));
   });

@@ -185,7 +185,7 @@ class UiApiTests(unittest.TestCase):
     def test_second_recovery_start_raises_then_result_is_stored(self):
         sid = self.make('R')
         self.executor.release.clear()
-        self.assertEqual(self.ui.recovery_start(sid, 'r', [], None, None), {'started': True})
+        self.assertTrue(self.ui.recovery_start(sid, 'r', [], None, None)['started'])
         self.assertTrue(self.executor.gate.wait(5))
         with self.assertRaises(ValueError) as caught:
             self.ui.recovery_start(sid, 'r', [], None, None)
@@ -196,7 +196,7 @@ class UiApiTests(unittest.TestCase):
         out = self.ui.recovery_result(sid)
         self.assertFalse(out['running'])
         self.assertEqual(out['result']['state'], 'Confirmed restored')
-        self.assertEqual(self.ui.recovery_start(sid, 'r', [], None, None), {'started': True})   # allowed again once finished
+        self.assertTrue(self.ui.recovery_start(sid, 'r', [], None, None)['started'])   # allowed again once finished
         self.ui._jobs[sid]['thread'].join(5)
 
     def test_session_detail_and_action(self):

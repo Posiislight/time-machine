@@ -41,7 +41,7 @@ export function inspector(ctx) {
       h('div', { style: 'display:flex;gap:2px' }, iconButton('chevron-up', { box: 24, size: 14, title: 'Previous action', onClick: () => step(-1), disabled: index === 0 }),
         iconButton('chevron-down', { box: 24, size: 14, title: 'Next action', onClick: () => step(1), disabled: index === effects.length - 1 }),
         iconButton('x', { box: 24, size: 14, title: 'Close inspector', onClick: close }))),
-    h('h2', { class: 'insp-title' }, detail.what),
+    h('h2', { class: 'insp-title' }, detail.title || detail.what),
     h('div', { class: 'insp-row' }, chip(effect.tool, 'neutral', null, { mono: true }), reversibility(detail.reversibility), effect.flagged ? h('span', { title: detail.flag || '' }, pill('Flagged', 'warn')) : null),
     h('div', { class: 'insp-row' }, host ? [icon('globe', 12, 'var(--tx-3)'), h('span', null, host)] : null,
       h('span', { class: 'mono' }, [path, response.demo_time, response.seconds ? response.seconds + ' s' : null].filter(Boolean).join(' · '))),
@@ -53,6 +53,7 @@ export function inspector(ctx) {
     const others = effects.map((e, i) => ({ e, n: pad(i + 1) })).filter(x => x.e.id !== effect.id && !detail.dependencies.some(d => d.effect === x.e.id));
     return [
       section('What happened', null, h('p', null, detail.narrative || detail.what)),
+      detail.reasoning && detail.title && detail.reasoning !== detail.title ? section('Agent’s reasoning (written before the action)', null, h('p', { class: 'muted' }, detail.reasoning)) : null,
       section('State before → after', rows.length ? h('button', { type: 'button', class: 'link', on: { click: nav.compare } }, 'Compare states') : null,
         rows.length ? stateTable(rows) : h('p', { class: 'muted' }, 'No state was recorded for this action.')),
       section('Reversibility · inverse operation', verified ? h('span', { class: 'ok-note' }, icon('shield-check', 12), 'verified on this site') : null,
@@ -86,15 +87,17 @@ export function inspector(ctx) {
     ? `“Undo only #${number}” is unavailable: ${dependentSeqs.join(' and ')} depend${dependents.length === 1 ? 's' : ''} on this action and would be left inconsistent.` : null;
   const act = (glyph, label, onClick, opts = {}) => h('button', { type: 'button', class: ['act-btn', opts.primary && 'primary'], disabled: !!opts.disabled, on: { click: onClick }, title: opts.title || null },
     glyph === 'diamond' ? h('span', { class: 'ckpt-diamond', style: 'width:9px;height:9px' }) : icon(glyph, opts.primary ? 14 : 13, opts.disabled ? 'var(--tx-3)' : null), h('span', null, label));
+  const readOnly = detail.reversibility === 'read-only';
   const foot = h('div', { class: 'insp-foot' },
-    detail.reversibility === 'irreversible'
-      ? act('lock', 'Compensation options for #' + number, nav.irreversible, { primary: true })
-      : act('eye', `Preview rollback of #${number}${dependents.length ? ` and ${dependents.length} dependent${dependents.length === 1 ? '' : 's'}` : ''}`, nav.rollback, { primary: true }),
+    readOnly ? h('div', { class: 'why nothing-to-undo' }, icon('eye', 13), h('span', null, 'This step only looked at the page. Nothing was changed, so there is nothing to undo.'))
+      : detail.reversibility === 'irreversible'
+        ? act('lock', 'Compensation options for #' + number, nav.irreversible, { primary: true })
+        : act('eye', `Preview rollback of #${number}${dependents.length ? ` and ${dependents.length} dependent${dependents.length === 1 ? '' : 's'}` : ''}`, nav.rollback, { primary: true }),
     h('div', { class: 'pair' }, act('diamond', checkpoint ? `Inspect checkpoint C${checkpoint.ordinal}` : 'No checkpoint before this', nav.checkpoint, { disabled: !checkpoint }),
       act('columns-2', 'Compare states', nav.compare)),
     h('div', { class: 'pair' }, act('git-branch-plus', 'Rewind & branch', nav.rewind, { disabled: !checkpoint, title: checkpoint ? '' : 'Needs a checkpoint before this action' }),
-      act('ban', `Undo only #${number}`, nav.undo, { disabled: dependents.length > 0, title: reason || '' })),
-    reason ? h('div', { class: 'why' }, icon('info', 12), h('span', null, reason)) : null);
+      readOnly ? null : act('ban', `Undo only #${number}`, nav.undo, { disabled: dependents.length > 0, title: reason || '' })),
+    reason && !readOnly ? h('div', { class: 'why' }, icon('info', 12), h('span', null, reason)) : null);
 
   const body = h('div', { class: 'insp-body' }, tab === 'evidence' ? evidence() : tab === 'raw' ? raw() : overview());
   return h('aside', { class: 'inspector', 'aria-label': 'Action inspector' }, head, body, foot);

@@ -159,24 +159,41 @@ export function nowIndex(effects) {
   return waiting > 0 ? waiting - 1 : Math.max(effects.length - 1, 0);
 }
 
-export function nodeKind(effect, index, now) {
+/**
+ * What each timeline node means, by reversibility. Colour is never the only signal: every state has its own shape.
+ * key -> {label (plain words), color, shape}
+ */
+export const UNDO_MARKS = {
+  reversible: { label: 'Can be undone', color: 'var(--ok)', shape: 'filled dot' },
+  'read-only': { label: 'Nothing to undo', color: 'var(--tx-3)', shape: 'small grey dot' },
+  conditional: { label: 'Maybe', color: 'var(--warn)', shape: 'triangle' },
+  irreversible: { label: 'Cannot be undone', color: 'var(--bad)', shape: 'square' },
+  undone: { label: 'Already undone', color: 'var(--ok)', shape: 'ring with undo mark' },
+  failed: { label: 'Did not complete', color: 'var(--bad)', shape: 'circle with cross' },
+};
+
+export function nodeKind(effect, index, now, reverted = []) {
   if (effect.status === 'not_completed') return 'failed';
-  if (effect.reversibility === 'irreversible') return 'irreversible';
-  if (index === now) return 'current';
-  if (index > now) return 'pending';
-  return effect.checkpoint ? 'checkpoint' : 'action';
+  if (effect.status === 'undone' || reverted.includes(effect.id)) return 'undone';
+  return ['reversible', 'read-only', 'irreversible'].includes(effect.reversibility) ? effect.reversibility : 'conditional';
+}
+
+/** Index (0-based) of the last action still in effect, -1 when nothing is. Undone and failed actions are not in effect. */
+export function positionIndex(effects, reverted = []) {
+  for (let i = effects.length - 1; i >= 0; i--) if (!['undone', 'not_completed'].includes(effects[i].status) && !reverted.includes(effects[i].id)) return i;
+  return -1;
 }
 
 function node(kind, x, y, extra = {}) {
   const g = s('g', { transform: `translate(${x} ${y})`, class: 'tl-node tl-' + kind });
-  if (kind === 'action') g.appendChild(s('circle', { r: 5, fill: '#8f8f8f' }));
-  else if (kind === 'dot-bad') g.appendChild(s('circle', { r: 5, fill: 'var(--bad)' }));
+  if (kind === 'reversible') g.appendChild(s('circle', { r: 5.5, fill: 'var(--ok)' }));
+  else if (kind === 'read-only') g.appendChild(s('circle', { r: 3, fill: 'var(--tx-3)' }));
+  else if (kind === 'conditional') g.appendChild(s('path', { d: 'M0 -7 L7 5.5 L-7 5.5 Z', fill: 'var(--warn)', stroke: 'var(--bg-0)', 'stroke-width': 1, 'stroke-linejoin': 'round' }));
+  else if (kind === 'irreversible') g.appendChild(s('rect', { x: -5.5, y: -5.5, width: 11, height: 11, rx: 1.5, fill: 'var(--bad)' }));
+  else if (kind === 'undone' || kind === 'reverted') g.append(s('circle', { r: 6.5, fill: 'var(--bg-0)', stroke: 'var(--ok)', 'stroke-width': 1.8 }),
+    s('path', { d: 'M-2.5 0.5 L-2.5 -2.5 L0.5 -2.5 M-2.5 -2.5 C0.5 -4 3.5 -1.5 2.5 1.5', fill: 'none', stroke: 'var(--ok)', 'stroke-width': 1.3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
   else if (kind === 'checkpoint') g.appendChild(s('rect', { x: -5.5, y: -5.5, width: 11, height: 11, transform: 'rotate(45)', fill: 'var(--bg-0)', stroke: 'var(--info)', 'stroke-width': 2 }));
   else if (kind === 'failed') g.append(s('circle', { r: 7, fill: 'var(--bad)' }), s('path', { d: 'M-3 -3 L3 3 M3 -3 L-3 3', stroke: '#000', 'stroke-width': 1.6, 'stroke-linecap': 'round' }));
-  else if (kind === 'irreversible') g.appendChild(s('rect', { x: -6, y: -6, width: 12, height: 12, rx: 2, fill: 'var(--bg-0)', stroke: 'var(--bad)', 'stroke-width': 2 }));
-  else if (kind === 'current') g.append(s('circle', { r: 11, fill: 'rgba(125,211,252,.33)' }), s('circle', { r: 7, fill: '#fff' }));
-  else if (kind === 'pending') g.appendChild(s('circle', { r: 5, fill: 'none', stroke: 'var(--tx-3)', 'stroke-width': 1.5, 'stroke-dasharray': '2 2' }));
-  else if (kind === 'reverted') g.appendChild(s('circle', { r: 5, fill: 'none', stroke: 'var(--tx-2)', 'stroke-width': 1.5 }));
   if (extra.selected) g.appendChild(s('circle', { r: 10, fill: 'none', stroke: '#fff', 'stroke-width': 1.5 }));
   return g;
 }
@@ -189,6 +206,13 @@ const label = (x, y, text, cls = '', anchor = 'start') => {
   return el;
 };
 
+function whereText(effects, here) {
+  if (!effects.length) return 'Nothing has happened yet.';
+  if (here < 0) return 'You are at the start: no step is in effect.';
+  const e = effects[here], later = effects.length - 1 - here;
+  return `You are at step #${String(here + 1).padStart(2, '0')}: ${e.title || e.description}` + (later > 0 ? ` · ${later} later step${later === 1 ? '' : 's'} not in effect (undone)` : '');
+}
+
 /**
  * Timeline of every action with checkpoints, branches and a NOW playhead (built with createElementNS).
  * checkpoints: [{id,label,ordinal,position}], effects: [{id,seq,status,reversibility,checkpoint,time}], branches: [{name,status,checkpoint,actions,prompt}]
@@ -198,6 +222,8 @@ export function timeline(checkpoints, effects, branches, now, opts = {}) {
   const at = now === null || now === undefined ? nowIndex(effects) : now;
   let zoom = 1;
   const track = h('div', { class: 'tl-track' });
+  const tip = h('div', { class: 'tl-tip', role: 'tooltip', hidden: true });
+  const where = h('div', { class: 'tl-where' });
   const zoomLabel = h('span', { class: 'tl-zoom' }, '1×');
   const render = () => {
     const step = (compact ? 52 : 74) * zoom;
@@ -235,31 +261,52 @@ export function timeline(checkpoints, effects, branches, now, opts = {}) {
         svg.appendChild(g);
       }
     });
-    // main line: solid up to NOW, dashed after
-    svg.appendChild(s('path', { d: `M 100 ${Y_MAIN} L ${X(at)} ${Y_MAIN}`, stroke: 'var(--info)', 'stroke-width': 2, fill: 'none' }));
-    svg.appendChild(s('path', { d: `M ${X(at)} ${Y_MAIN} L ${X(Math.max(effects.length - 1, at)) + 20} ${Y_MAIN}`, stroke: 'var(--line-2)', 'stroke-width': 2, 'stroke-dasharray': '3 3', fill: 'none' }));
+    // main line: solid up to where the world is now, dashed and shaded after it (those steps are not in effect)
+    const here = opts.position === undefined || opts.position === null ? positionIndex(effects, reverted) : opts.position - 1;
+    const hereX = X(here), endX = X(Math.max(effects.length - 1, 0)) + 20;
+    if (here < effects.length - 1) {
+      const from = hereX + step / 2;
+      svg.appendChild(s('rect', { x: from, y: 0, width: Math.max(width - from, 0), height: 168, fill: 'rgba(0,0,0,.38)', class: 'tl-shade' }));
+      svg.appendChild(label(from + 8, 160, 'after this point: not in effect', 'tl-faint tl-sans'));
+    }
+    if (here >= 0) svg.appendChild(s('path', { d: `M 100 ${Y_MAIN} L ${hereX} ${Y_MAIN}`, stroke: 'var(--info)', 'stroke-width': 2, fill: 'none' }));
+    svg.appendChild(s('path', { d: `M ${Math.max(hereX, 100)} ${Y_MAIN} L ${Math.max(endX, hereX)} ${Y_MAIN}`, stroke: 'var(--line-2)', 'stroke-width': 2, 'stroke-dasharray': '3 3', fill: 'none' }));
     effects.forEach((e, i) => {
       const cp = marks.get(i);
       if (!e.checkpoint || !cp) return;
-      const flag = s('g', { class: 'tl-flag', style: onCheckpoint ? 'cursor:pointer' : '' }, s('line', { x1: X(i) - 6, x2: X(i) - 6, y1: Y_MAIN - 34, y2: Y_MAIN - 20, stroke: 'var(--info)' }), label(X(i) - 2, Y_MAIN - 23, 'C' + cp.ordinal, 'tl-info'));
+      const flag = s('g', { class: 'tl-flag', style: onCheckpoint ? 'cursor:pointer' : '' }, s('line', { x1: X(i) - 6, x2: X(i) - 6, y1: Y_MAIN - 46, y2: Y_MAIN - 30, stroke: 'var(--info)' }), label(X(i) - 2, Y_MAIN - 34, 'C' + cp.ordinal, 'tl-info'),
+        node('checkpoint', X(i), Y_MAIN - 18));
       if (onCheckpoint) flag.addEventListener('click', () => onCheckpoint(cp));
       svg.appendChild(flag);
     });
     effects.forEach((e, i) => {
-      const kind = reverted.includes(e.id) ? 'reverted' : nodeKind(e, i, at);
-      const g = s('g', { class: 'tl-hit', style: onSelect ? 'cursor:pointer' : '', tabindex: onSelect ? 0 : null, role: 'button', 'aria-label': `Action ${e.seq}: ${kind}` });
-      g.append(s('circle', { cx: X(i), cy: Y_MAIN, r: 12, fill: 'transparent' }), node(kind, X(i), Y_MAIN, { selected: selected === e.id }));
+      const kind = nodeKind(e, i, at, reverted), mark = UNDO_MARKS[kind];
+      const text = `#${String(i + 1).padStart(2, '0')} · ${e.title || e.description || e.tool} — ${mark.label}`;
+      const g = s('g', { class: ['tl-hit', i > here && 'tl-after'].filter(Boolean).join(' '), style: 'cursor:pointer', tabindex: 0, role: 'button', 'aria-label': `Action ${i + 1}: ${text}` });
+      g.append(s('circle', { cx: X(i), cy: Y_MAIN, r: 13, fill: 'transparent' }), node(kind, X(i), Y_MAIN, { selected: selected === e.id }));
       svg.append(g, label(X(i) - 8, Y_MAIN + 22, String(i + 1).padStart(2, '0'), selected === e.id ? 'tl-strong' : 'tl-faint'));
+      const show = () => { const box = g.getBoundingClientRect(), host = el.getBoundingClientRect(); tip.textContent = text; tip.hidden = false;
+        tip.style.left = Math.max(4, Math.min(box.left - host.left - 10, host.width - tip.offsetWidth - 4)) + 'px'; tip.style.top = (box.top - host.top - 30) + 'px'; };
+      g.addEventListener('mouseenter', show); g.addEventListener('focus', show);
+      g.addEventListener('mouseleave', () => { tip.hidden = true; }); g.addEventListener('blur', () => { tip.hidden = true; });
       if (onSelect) {
         g.addEventListener('click', () => onSelect(e));
         g.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onSelect(e); } });
       }
     });
     if (effects.length) {
-      svg.appendChild(s('rect', { x: X(at) - 1, y: 20, width: 2, height: 148, fill: '#fff' }));
-      svg.appendChild(s('rect', { x: X(at) - 18, y: 18, width: 36, height: 16, rx: 3, fill: '#fff' }));
-      svg.appendChild(label(X(at), 30, 'NOW', 'tl-inv', 'middle'));
-    }
+      const pill = (x, y, w, text, fill) => { svg.appendChild(s('rect', { x: x - w / 2, y, width: w, height: 16, rx: 3, fill })); svg.appendChild(label(x, y + 12, text, 'tl-inv', 'middle')); };
+      if (at === here) {
+        svg.appendChild(s('rect', { x: hereX - 1.5, y: 20, width: 3, height: 148, fill: 'var(--info)' }));
+        pill(hereX, 18, 124, 'NOW · you are here', 'var(--info)');
+      } else {
+        svg.appendChild(s('rect', { x: X(at) - 1, y: 20, width: 2, height: 148, fill: '#fff', opacity: .55 }));
+        pill(X(at), 36, 36, 'NOW', '#fff');
+        svg.appendChild(s('rect', { x: hereX - 1.5, y: 20, width: 3, height: 148, fill: 'var(--info)' }));
+        pill(hereX, 18, 96, 'YOU ARE HERE', 'var(--info)');
+      }
+    } else svg.appendChild(label(X0, Y_MAIN, 'Nothing has happened yet', 'tl-faint tl-sans'));
+    where.textContent = whereText(effects, here);
     if (lanes.alt > 1) { svg.setAttribute('height', 184); svg.setAttribute('viewBox', `0 0 ${width} 184`); }
     clear(track).appendChild(svg);
     zoomLabel.textContent = (Math.round(zoom * 10) / 10) + '×';
@@ -269,17 +316,17 @@ export function timeline(checkpoints, effects, branches, now, opts = {}) {
     ...(branches || []).filter(b => b.name !== 'main').map(b => h('span', { class: 'tl-key' },
       h('span', { class: ['tl-line', b.status !== 'historical' && 'dashed'], style: b.status === 'historical' ? { background: 'var(--branch-hist)' } : {} }),
       h('span', { class: 'mono muted' }, b.name), h('span', { class: 'faint' }, b.status === 'live' ? 'active' : b.status)))];
-  const shapes = compact ? null : h('div', { class: 'tl-shapes' },
-    h('span', { class: 'tl-key' }, h('span', { class: 'ckpt-diamond' }), 'checkpoint'),
-    h('span', { class: 'tl-key' }, h('span', { class: 'tl-dot-bad' }), 'failed'),
-    h('span', { class: 'tl-key' }, h('span', { class: 'tl-sq-bad' }), 'irreversible'));
+  const mini = kind => s('svg', { width: 16, height: 16, viewBox: '-8 -8 16 16', 'aria-hidden': 'true' }, node(kind, 0, 0));
+  const states = compact ? null : h('div', { class: 'tl-states', 'aria-label': 'What the markers mean' },
+    ...['reversible', 'read-only', 'conditional', 'irreversible', 'undone'].map(k => h('span', { class: 'tl-key' }, mini(k), UNDO_MARKS[k].label)),
+    h('span', { class: 'tl-sep' }), h('span', { class: 'tl-key' }, mini('checkpoint'), 'Checkpoint'), h('span', { class: 'tl-key' }, mini('failed'), 'Did not complete'));
   const el = h('div', { class: 'timeline' },
     h('div', { class: 'tl-head' }, h('div', { class: 'tl-title' }, h('strong', null, 'Timeline'), h('div', { class: 'tl-legend' }, legend)),
-      h('div', { class: 'tl-tools' }, shapes, h('span', { class: 'tl-sep' }),
+      h('div', { class: 'tl-tools' },
         iconButton('zoom-out', { box: 24, size: 13, title: 'Zoom out', onClick: () => setZoom(zoom - 0.25) }), zoomLabel,
         iconButton('zoom-in', { box: 24, size: 13, title: 'Zoom in', onClick: () => setZoom(zoom + 0.25) }),
         iconButton('scan', { box: 24, size: 13, title: 'Reset zoom', onClick: () => setZoom(1) }))),
-    track);
+    states, track, where, tip);
   render();
   el.rerender = render;
   return el;

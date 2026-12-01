@@ -1,4 +1,5 @@
 import unittest
+import unittest.mock
 
 import probes
 from fakes import FakeProbe
@@ -47,7 +48,8 @@ class ProbeCoreTests(unittest.TestCase):
         self.assertEqual(p.reversibility({}, {}), 'conditional')
 
     def test_registry_has_only_page_without_service_settings(self):
-        self.assertEqual(set(probes.registry()), {'page'})
+        with unittest.mock.patch.dict('os.environ', {'STORE_URL': '', 'STORE_ADMIN_TOKEN': ''}):   # a local .env must not leak in
+            self.assertEqual(set(probes.registry()), {'page'})
 
 
 if __name__ == '__main__':
