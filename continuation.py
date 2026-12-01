@@ -59,6 +59,11 @@ class Continuation:
             self.pending.setdefault(sid, []).append(text(summary))
         return summary
 
+    def queue(self, sid, block):
+        """Hold a message for the agent; it is delivered once, with the next tool result."""
+        with self.lock:
+            self.pending.setdefault(sid, []).append(block)
+
     def take(self, sid):
         with self.lock:
             blocks = self.pending.pop(sid, None)

@@ -17,6 +17,10 @@ import patterns as patterns_mod
 import connections, mcp_client, mcp_proxy, native_maritime, probes
 from gate import Gate
 from control import Control
+from branches import Branches
+from chat import Chat
+from compensations import Compensations
+from uiapi import UiApi
 from observed import ObservedStore
 BASE=Path(__file__).resolve().parent
 if (BASE/'.env').exists():
@@ -63,7 +67,8 @@ def runtime():
             ai=ai_planner.AiPlanner(model=conn['ai_model']) if os.environ.get('OPENROUTER_API_KEY') else None
             planner=planner_mod.Planner(sessions,adapters,proxy.tool_meta,pats,ai,native,conn['trusted'])
             executor=executor_mod.Executor(sessions,gate,planner,undo_engine,own,native,pats,cont,control=control)
-            _runtime={'conn':conn,'sessions':sessions,'gate':gate,'proxy':proxy,'own':own,'adapters':adapters,'native':native,'observed':seen,'undo':undo_engine,'planner':planner,'executor':executor,'patterns':pats,'continuation':cont,'control':control}
+            _runtime={'conn':conn,'sessions':sessions,'gate':gate,'proxy':proxy,'own':own,'adapters':adapters,'native':native,'observed':seen,'undo':undo_engine,'planner':planner,'executor':executor,'patterns':pats,'continuation':cont,'control':control,'store':store,'branches':Branches(store,sessions),'chat':Chat(store),'compensations':Compensations(store,sessions)}
+            _runtime['ui']=UiApi(_runtime)
         return _runtime
 def reset_runtime():
     global _runtime
@@ -98,6 +103,15 @@ class Handler(BaseHTTPRequestHandler):
             if u.path=='/api/patterns': return self.send(200,{'patterns':runtime()['patterns'].export()})
             if u.path=='/api/patterns/export': return self.send(200,runtime()['patterns'].export())
             if u.path=='/api/connections': return self.send(200,{'connections':connections.public(runtime()['conn'])})
+            if u.path.startswith('/api/ui/'):
+                ui=runtime()['ui'];one=lambda k:q[k][0];sid=q.get('id',[''])[0]
+                routes={'/api/ui/sessions':lambda:ui.sessions(q.get('filter',[None])[0],q.get('q',[''])[0]),
+                        '/api/ui/session':lambda:ui.session(sid),'/api/ui/action':lambda:ui.action(sid,one('effect')),
+                        '/api/ui/progress':lambda:ui.progress(sid),'/api/ui/recovery/result':lambda:ui.recovery_result(sid),
+                        '/api/ui/live/frame':lambda:ui.live_frame(sid),'/api/ui/branches':lambda:ui.branches(sid),
+                        '/api/ui/compare':lambda:ui.compare(sid,one('a'),one('b'))}
+                if u.path in routes: return self.send(200,routes[u.path]())
+                return self.send(404,{'error':'Not found'})
             name={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/classic':'classic.html','/classic.js':'classic.js','/classic.css':'classic.css'}.get(u.path)
             if not name:return self.send(404,{'error':'Not found'})
             kind={'html':'text/html; charset=utf-8','js':'application/javascript','css':'text/css'}[name.split('.')[-1]]
@@ -115,6 +129,20 @@ class Handler(BaseHTTPRequestHandler):
             if size<1 or size>2_100_000:raise ValueError('Invalid request size')
             b=json.loads(self.rfile.read(size)); path=urlparse(self.path).path
             if not isinstance(b,dict): raise ValueError('Expected a JSON object')
+            if path.startswith('/api/ui/'):
+                ui=runtime()['ui'];sid=b.get('session')
+                routes={'/api/ui/session/pause':lambda:ui.pause(sid),'/api/ui/session/resume':lambda:ui.resume(sid),
+                        '/api/ui/session/stop':lambda:ui.stop(sid),'/api/ui/session/pause-step':lambda:ui.pause_after_step(sid),
+                        '/api/ui/session/abort':lambda:ui.abort(sid),
+                        '/api/ui/recovery/start':lambda:ui.recovery_start(sid,b['receipt'],b.get('approvals') or [],b.get('checkpoint'),b.get('effects')),
+                        '/api/ui/chat':lambda:ui.chat(sid,b['text']),
+                        '/api/ui/branch':lambda:ui.create_branch(sid,b['name'],b['checkpoint'],b.get('prompt',''),b.get('mode','only')),
+                        '/api/ui/compensation/propose':lambda:ui.compensation_propose(sid,b['effect'],b['text'],b.get('expected','')),
+                        '/api/ui/compensation/approve':lambda:ui.compensation_approve(b['id'],b['approver'],b['decision']),
+                        '/api/ui/compensation/execute':lambda:ui.compensation_execute(b['id']),
+                        '/api/ui/compensation/verify':lambda:ui.compensation_verify(b['id'],b['result'])}
+                if path in routes: return self.send(200,routes[path]())
+                return self.send(404,{'error':'Not found'})
             if path=='/api/settings':
                 allowed_keys=('MARITIME_API_KEY','OPENROUTER_API_KEY','OPENROUTER_MODEL','GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REFRESH_TOKEN','STORE_URL','STORE_ADMIN_TOKEN')
                 for key in allowed_keys:

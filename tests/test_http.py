@@ -71,6 +71,28 @@ class HTTPTests(unittest.TestCase):
                 self.assertEqual(rt['planner'].trusted, ('crm',))
         finally:
             server.reset_runtime()
+    def test_ui_routes_smoke(self):
+        pc=patch.object(server,'CONNECTIONS',Path(self.temp.name)/'no-connections.json');pc.start();self.addCleanup(pc.stop)
+        server.reset_runtime()
+        try:
+            sid=self.request('/api/session/create',{'title':'Shop','resources':{'agent':{'recovery':'logical','state':{}}}})[1]['id']
+            status,body=self.request('/api/ui/sessions')
+            self.assertEqual((status,body['counts']['all'],body['sessions'][0]['status']),(200,1,'running'))
+            self.assertEqual(self.request('/api/ui/session?id='+sid)[1]['control']['state'],'running')
+            self.assertEqual(self.request('/api/ui/session/pause',{'session':sid},token=False)[0],403)
+            self.assertEqual(self.request('/api/ui/session/pause',{'session':sid})[0],200)
+            self.assertEqual(self.request('/api/ui/session?id='+sid)[1]['status'],'paused')
+            self.assertEqual(self.request('/api/ui/session/resume',{'session':sid})[0],200)
+            status,chat=self.request('/api/ui/chat',{'session':sid,'text':'Use the paper towels'})
+            self.assertEqual((status,chat['suggestion']),(200,None))
+            self.assertEqual(self.request('/api/ui/chat',{'session':sid,'text':''})[0],400)
+            self.assertEqual(self.request('/api/ui/branch',{'session':sid,'name':'Bad Name','checkpoint':'x'})[0],400)
+            self.assertEqual(self.request('/api/ui/progress?id='+sid)[1]['total'],0)
+            self.assertFalse(self.request('/api/ui/live/frame?id='+sid)[1]['connected'])
+            self.assertEqual(self.request('/api/ui/branches?id='+sid)[1]['branches'][0]['name'],'main')
+            self.assertEqual(self.request('/api/ui/nothing')[0],404)
+        finally:
+            server.reset_runtime()
     def test_recovery_plan_and_run_routes(self):
         pc=patch.object(server,'CONNECTIONS',Path(self.temp.name)/'no-connections.json');pc.start();self.addCleanup(pc.stop)
         p=FakeProbe(world={'store:a':1})
