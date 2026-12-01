@@ -7,6 +7,7 @@ import { workspaceScreen } from './screens/workspace.js';
 import { rollbackScreen } from './screens/rollback.js';
 import { selectiveScreen } from './screens/selective.js';
 import { recoveryScreen } from './screens/recovery.js';
+import { irreversibleScreen } from './screens/irreversible.js';
 
 init(document.getElementById('top'));
 route('/sessions', sessionsScreen);
@@ -15,5 +16,6 @@ route('/s/:id', workspaceScreen);
 route('/s/:id/rollback', rollbackScreen);
 route('/s/:id/selective', selectiveScreen);
 route('/s/:id/recovery', recoveryScreen);
+route('/s/:id/irreversible', irreversibleScreen);
 route('/_components', () => gallery());
 start(document.getElementById('view'), '/sessions');
