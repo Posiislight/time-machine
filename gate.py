@@ -43,8 +43,9 @@ def extract(result):
 
 
 class Gate:
-    def __init__(self, sessions, adapters=None, settings=None, observed=None, ttl=30, clock=time.time, sleep=time.sleep):
+    def __init__(self, sessions, adapters=None, settings=None, observed=None, ttl=30, clock=time.time, sleep=time.sleep, control=None):
         self.sessions = sessions
+        self.control = control
         self.adapters = adapters if adapters is not None else {}
         self.recorder = Recorder(sessions, self.adapters, sleep=sleep)
         self.settings, self.observed, self.ttl = settings or {}, observed, ttl
@@ -63,6 +64,8 @@ class Gate:
         if action.get('category') == 'read' and action.get('channel') != 'recovery':
             self.reads[sid] += 1
             return {'decision': 'allow', 'effect': None}
+        if self.control is not None and action.get('channel') != 'recovery' and not self.control.allows(sid):
+            return {'decision': 'refuse', 'effect': None, 'reason': 'Session is paused'}
         with self.lock:
             try:
                 return self._begin(sid, action, probe)

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-EXECUTION_PLANE = ('actions', 'classifier', 'policy', 'observed', 'gate', 'mcp_client', 'mcp_proxy', 'connections', 'native_maritime')
+EXECUTION_PLANE = ('actions', 'classifier', 'policy', 'observed', 'gate', 'mcp_client', 'mcp_proxy', 'connections', 'native_maritime', 'control')
 FORBIDDEN = {'server', 'workspace', 'static'}
 
 

@@ -16,6 +16,7 @@ import ai_planner
 import patterns as patterns_mod
 import connections, mcp_client, mcp_proxy, native_maritime, probes
 from gate import Gate
+from control import Control
 from observed import ObservedStore
 BASE=Path(__file__).resolve().parent
 if (BASE/'.env').exists():
@@ -53,7 +54,8 @@ def runtime():
             if 'maritime' in own:
                 adapters['maritime_file']=native_maritime.FileProbe(own['maritime']); native.update(native_maritime.table('maritime'))
             sessions=Sessions(store); seen=ObservedStore(store)
-            gate=Gate(sessions,adapters,conn['policy'],seen,conn['observed_ttl'])
+            control=Control(store)
+            gate=Gate(sessions,adapters,conn['policy'],seen,conn['observed_ttl'],control=control)
             pats=patterns_mod.Patterns(store)
             cont=Continuation(sessions)
             proxy=mcp_proxy.McpProxy(gate,sessions,agent_side,native,conn['trusted'],seen,pats,cont)
@@ -61,7 +63,7 @@ def runtime():
             ai=ai_planner.AiPlanner(model=conn['ai_model']) if os.environ.get('OPENROUTER_API_KEY') else None
             planner=planner_mod.Planner(sessions,adapters,proxy.tool_meta,pats,ai,native,conn['trusted'])
             executor=executor_mod.Executor(sessions,gate,planner,undo_engine,own,native,pats,cont)
-            _runtime={'conn':conn,'sessions':sessions,'gate':gate,'proxy':proxy,'own':own,'adapters':adapters,'native':native,'observed':seen,'undo':undo_engine,'planner':planner,'executor':executor,'patterns':pats,'continuation':cont}
+            _runtime={'conn':conn,'sessions':sessions,'gate':gate,'proxy':proxy,'own':own,'adapters':adapters,'native':native,'observed':seen,'undo':undo_engine,'planner':planner,'executor':executor,'patterns':pats,'continuation':cont,'control':control}
         return _runtime
 def reset_runtime():
     global _runtime
