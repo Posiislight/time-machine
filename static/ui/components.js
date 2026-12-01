@@ -1,0 +1,267 @@
+// Component library. Every status pairs a glyph or shape with colour so it never relies on colour alone.
+import { h, s, clear } from './dom.js';
+import { icon } from './icons.js';
+
+const TONES = ['ok', 'warn', 'bad', 'info', 'neutral'];
+const tone = t => (t === 'muted' ? 'neutral' : TONES.includes(t) ? t : 'neutral');
+
+export const eyebrow = text => h('span', { class: 'eyebrow' }, text);
+export const kbd = text => h('span', { class: 'kbd' }, text);
+
+/** Uppercase status pill with a dot glyph. tone: ok | warn | bad | info | muted */
+export function pill(label, t = 'neutral') {
+  return h('span', { class: 'pill tone-' + tone(t) }, h('span', { class: 'pill-dot' }), h('span', { class: 'pill-label' }, label));
+}
+
+/** Small rounded chip, optionally with an icon. */
+export function chip(label, t = 'neutral', iconName = null, opts = {}) {
+  return h('span', { class: ['chip', 'tone-' + tone(t), opts.mono && 'mono'] }, iconName ? icon(iconName, 11) : null, h('span', null, label));
+}
+
+export function checkpointTag(id) {
+  return h('span', { class: 'ckpt' }, h('span', { class: 'ckpt-diamond' }), h('span', null, id));
+}
+
+const REVERSIBILITY = {
+  reversible: ['ok', 'rotate-ccw', 'Reversible'], conditional: ['warn', 'triangle-alert', 'Conditional'],
+  'read-only': ['neutral', 'eye', 'Read-only'], irreversible: ['bad', 'lock', 'Irreversible'],
+  selective: ['info', 'rotate-ccw', 'Selective'], compensable: ['warn', 'repeat', 'Compensable'],
+  unresolved: ['warn', 'circle-help', 'Unresolved'],
+};
+export function reversibility(kind) {
+  const [t, glyph, label] = REVERSIBILITY[String(kind || '').toLowerCase()] || ['neutral', 'circle-help', String(kind || 'Unknown')];
+  return chip(label, t, glyph);
+}
+
+const STATUS = {
+  running: ['ok', 'Running'], paused: ['warn', 'Paused'], recovering: ['info', 'Recovering'], 'awaiting review': ['warn', 'Awaiting review'],
+  idle: ['neutral', 'Idle'], completed: ['neutral', 'Completed'], failed: ['bad', 'Failed'],
+};
+export function statusBadge(state) {
+  const [t, label] = STATUS[String(state || '').toLowerCase()] || ['neutral', String(state || 'Unknown')];
+  return pill(label, t);
+}
+
+const RECOVERY = {
+  'confirmed restored': ['ok', 'Restored · verified'], 'reported successful': ['ok', 'Restored · reported'], 'partially restored': ['warn', 'Partially restored'],
+  failed: ['bad', 'Restoration failed'], 'conflict detected': ['warn', 'Conflict detected'], uncertain: ['warn', 'Unable to verify'],
+  'not needed': ['neutral', 'Not needed'],
+};
+export function recoveryChip(text) {
+  const [t, label] = RECOVERY[String(text || '').toLowerCase()] || ['neutral', String(text || 'Not needed')];
+  return chip(label, t);
+}
+
+/** Button. kind: primary | secondary | ghost | danger. size: md | sm. */
+export function button(label, opts = {}) {
+  const { kind = 'secondary', size = 'md', icon: glyph = null, onClick = null, disabled = false, title = null, block = false } = opts;
+  const el = h('button', { type: 'button', class: ['btn', 'btn-' + kind, 'btn-' + size, block && 'btn-block'], disabled, title,
+    on: onClick ? { click: onClick } : {} }, glyph ? icon(glyph, size === 'sm' ? 12 : 14) : null, label ? h('span', null, label) : null);
+  return el;
+}
+
+export function iconButton(name, opts = {}) {
+  const { box = 28, size = 15, outline = false, title = null, onClick = null, color = null, disabled = false } = opts;
+  return h('button', { type: 'button', class: ['icon-btn', outline && 'outline'], title, 'aria-label': title || name, disabled,
+    style: { width: box + 'px', height: box + 'px' }, on: onClick ? { click: onClick } : {} }, icon(name, size, color));
+}
+
+/** Underline tabs. items: [{key, label, count?}]. */
+export function tabs(items, active, onChange) {
+  return h('div', { class: 'tabs', role: 'tablist' }, items.map(item => h('button', { type: 'button', role: 'tab', 'aria-selected': item.key === active ? 'true' : 'false',
+    class: ['tab', item.key === active && 'active'], on: { click: () => onChange(item.key) } }, item.label)));
+}
+
+/** Segmented control. items: [{key, label, icon}] */
+export function segmented(items, active, onChange) {
+  return h('div', { class: 'segmented', role: 'tablist' }, items.map(item => h('button', { type: 'button', role: 'tab', 'aria-selected': item.key === active ? 'true' : 'false',
+    class: ['seg', item.key === active && 'active', item.key === 'hist' && item.key === active && 'seg-info'], on: { click: () => onChange(item.key) } },
+  icon(item.icon, 13), h('span', null, item.label))));
+}
+
+/** Before/after rows. rows: [{field, before, after, tone}]. tone: ok | warn | bad | info | neutral */
+export function stateTable(rows) {
+  return h('div', { class: 'state-table' }, rows.map(row => {
+    const t = tone(row.tone || 'neutral');
+    return h('div', { class: 'state-row tone-' + t },
+      h('span', { class: 'state-bar' }), h('span', { class: 'state-field' }, row.field),
+      h('span', { class: ['state-before', t !== 'neutral' && 'struck'] }, row.before === undefined || row.before === null ? '—' : String(row.before)),
+      h('span', { class: 'state-arrow' }, icon('arrow-right', 12)),
+      h('span', { class: 'state-after' }, row.after === undefined || row.after === null ? '—' : String(row.after)));
+  }));
+}
+
+/** Pairs two flat objects into stateTable rows. */
+export function diffRows(before, after, rowTone = 'info') {
+  const keys = [...new Set([...Object.keys(before || {}), ...Object.keys(after || {})])];
+  return keys.map(k => {
+    const a = (before || {})[k], b = (after || {})[k];
+    return { field: k, before: a, after: b, tone: String(a) === String(b) ? 'neutral' : rowTone };
+  });
+}
+
+export function section(title, right, ...children) {
+  return h('section', { class: 'section' }, h('div', { class: 'section-head' }, eyebrow(title), right || null), ...children);
+}
+
+export function emptyState(text, glyph = 'info') {
+  return h('div', { class: 'empty-state' }, icon(glyph, 16), h('span', null, text));
+}
+
+export function notConnected(reason) {
+  return h('div', { class: 'not-connected' }, icon('plug-zap', 20),
+    h('strong', null, 'Not connected'), h('span', null, reason || 'No connection available'));
+}
+
+/** Modal dialog. actions: [{label, kind, onClick}] (onClick may return false to keep it open). Returns {close, el}. */
+export function modal(title, body, actions = [], opts = {}) {
+  const previous = document.activeElement;
+  const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey); if (previous && previous.focus) previous.focus(); };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  const dialog = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title, style: { width: (opts.width || 520) + 'px' } },
+    h('div', { class: 'modal-head' }, h('span', { class: 'modal-title' }, title), iconButton('x', { box: 24, size: 14, title: 'Close', onClick: close })),
+    h('div', { class: 'modal-body' }, body),
+    actions.length ? h('div', { class: 'modal-foot' }, actions.map(a => button(a.label, { kind: a.kind || 'secondary', onClick: async () => { if ((await a.onClick?.()) !== false) close(); } }))) : null);
+  const overlay = h('div', { class: 'scrim', on: { mousedown: e => { if (e.target === overlay) close(); } } }, dialog);
+  document.body.appendChild(overlay);
+  document.addEventListener('keydown', onKey);
+  const first = dialog.querySelector('button.btn-primary, button.btn');
+  if (first) first.focus();
+  return { close, el: dialog };
+}
+
+// ---- timeline ---------------------------------------------------------------------------------------------------
+const X0 = 132, Y_MAIN = 92, Y_HIST = [40, 18], Y_ALT = [150, 168], TRACK_H = 168;
+
+/** Index (0-based) of the action the agent is at now: just before the first one still waiting, else the last one. */
+export function nowIndex(effects) {
+  const waiting = effects.findIndex(e => ['pending', 'awaiting_approval', 'held', 'unknown'].includes(e.status));
+  if (waiting === 0) return 0;
+  return waiting > 0 ? waiting - 1 : Math.max(effects.length - 1, 0);
+}
+
+export function nodeKind(effect, index, now) {
+  if (effect.status === 'not_completed') return 'failed';
+  if (effect.reversibility === 'irreversible') return 'irreversible';
+  if (index === now) return 'current';
+  if (index > now) return 'pending';
+  return effect.checkpoint ? 'checkpoint' : 'action';
+}
+
+function node(kind, x, y, extra = {}) {
+  const g = s('g', { transform: `translate(${x} ${y})`, class: 'tl-node tl-' + kind });
+  if (kind === 'action') g.appendChild(s('circle', { r: 5, fill: '#8f8f8f' }));
+  else if (kind === 'dot-bad') g.appendChild(s('circle', { r: 5, fill: 'var(--bad)' }));
+  else if (kind === 'checkpoint') g.appendChild(s('rect', { x: -5.5, y: -5.5, width: 11, height: 11, transform: 'rotate(45)', fill: 'var(--bg-0)', stroke: 'var(--info)', 'stroke-width': 2 }));
+  else if (kind === 'failed') g.append(s('circle', { r: 7, fill: 'var(--bad)' }), s('path', { d: 'M-3 -3 L3 3 M3 -3 L-3 3', stroke: '#000', 'stroke-width': 1.6, 'stroke-linecap': 'round' }));
+  else if (kind === 'irreversible') g.appendChild(s('rect', { x: -6, y: -6, width: 12, height: 12, rx: 2, fill: 'var(--bg-0)', stroke: 'var(--bad)', 'stroke-width': 2 }));
+  else if (kind === 'current') g.append(s('circle', { r: 11, fill: 'rgba(125,211,252,.33)' }), s('circle', { r: 7, fill: '#fff' }));
+  else if (kind === 'pending') g.appendChild(s('circle', { r: 5, fill: 'none', stroke: 'var(--tx-3)', 'stroke-width': 1.5, 'stroke-dasharray': '2 2' }));
+  else if (kind === 'reverted') g.appendChild(s('circle', { r: 5, fill: 'none', stroke: 'var(--tx-2)', 'stroke-width': 1.5 }));
+  if (extra.selected) g.appendChild(s('circle', { r: 10, fill: 'none', stroke: '#fff', 'stroke-width': 1.5 }));
+  return g;
+}
+
+export const timelineNode = node;
+
+const label = (x, y, text, cls = '', anchor = 'start') => {
+  const el = s('text', { x, y, class: 'tl-text ' + cls, 'text-anchor': anchor });
+  el.textContent = text;
+  return el;
+};
+
+/**
+ * Timeline of every action with checkpoints, branches and a NOW playhead (built with createElementNS).
+ * checkpoints: [{id,label,ordinal,position}], effects: [{id,seq,status,reversibility,checkpoint,time}], branches: [{name,status,checkpoint,actions,prompt}]
+ */
+export function timeline(checkpoints, effects, branches, now, opts = {}) {
+  const { selected = null, onSelect = null, onCheckpoint = null, onBranch = null, compact = false, reverted = [] } = opts;
+  const at = now === null || now === undefined ? nowIndex(effects) : now;
+  let zoom = 1;
+  const track = h('div', { class: 'tl-track' });
+  const zoomLabel = h('span', { class: 'tl-zoom' }, '1×');
+  const render = () => {
+    const step = (compact ? 52 : 74) * zoom;
+    const X = i => X0 + i * step;
+    const marks = new Map(checkpoints.map(c => [Math.max(c.position - 1, 0), c]));
+    const others = (branches || []).filter(b => b.name !== 'main');
+    const lanes = { hist: 0, alt: 0 };
+    const width = Math.max(X(effects.length) + 160, 600);
+    const svg = s('svg', { width, height: TRACK_H, viewBox: `0 0 ${width} ${TRACK_H}`, class: 'tl-svg', role: 'img', 'aria-label': 'Action timeline' });
+    for (let i = 0; i <= effects.length; i++) svg.appendChild(s('line', { x1: X(i) - step / 2, x2: X(i) - step / 2, y1: 0, y2: 168, stroke: '#141414' }));
+    effects.forEach((e, i) => { if (i % 3 === 0 && /^\d\d:\d\d:\d\d$/.test(e.time || '')) svg.appendChild(label(X(i) - 50, 14, e.time, 'tl-faint')); });
+    svg.appendChild(s('g', { class: 'tl-label', transform: `translate(12 ${Y_MAIN - 9})` }, icon('git-branch', 12, 'var(--info)')));
+    svg.appendChild(label(30, Y_MAIN + 4, 'main', 'tl-strong'));
+    // branches fork from their checkpoint: historical ones above the main line, drafts below it
+    others.forEach(b => {
+      const cp = checkpoints.find(c => c.id === b.checkpoint);
+      const fork = cp ? Math.max(cp.position - 1, 0) : 0;
+      const historical = b.status === 'historical';
+      const y = historical ? Y_HIST[Math.min(lanes.hist++, 1)] : Y_ALT[Math.min(lanes.alt++, 1)];
+      const owned = Math.max(b.actions - (cp ? cp.position : 0), 0);
+      const end = X(fork + Math.max(3, owned));
+      const stroke = historical ? 'var(--branch-hist)' : b.status === 'active' || b.status === 'live' ? 'var(--info)' : 'var(--tx-2)';
+      svg.appendChild(s('path', { d: `M ${X(fork)} ${Y_MAIN} C ${X(fork) + 30} ${Y_MAIN} ${X(fork) + 20} ${y} ${X(fork) + 50} ${y} L ${end} ${y}`, fill: 'none', stroke,
+        'stroke-width': historical ? 2 : 1.5, 'stroke-dasharray': historical ? '' : '4 3' }));
+      svg.appendChild(s('g', { class: 'tl-label', transform: `translate(12 ${y - 9})` }, icon('git-branch', 12, historical ? 'var(--tx-3)' : 'var(--tx-2)')));
+      svg.appendChild(label(30, y + 4, b.name, historical ? 'tl-faint' : 'tl-muted'));
+      if (historical) {
+        [1.2, 2.1, 3].forEach((o, k) => svg.appendChild(s('circle', { cx: X(fork + o), cy: y, r: 4, fill: k === 2 ? 'var(--bad-line)' : 'var(--branch-hist)' })));
+        svg.appendChild(label(X(fork + 3) + 10, y + 4, compact || !b.prompt ? 'abandoned' : b.prompt.replace(/\.$/, '').slice(0, 40), 'tl-faint tl-sans'));
+      } else {
+        const pillX = end + 8, text = compact ? 'continue' : 'continue with new instructions';
+        const g = s('g', { class: 'tl-pill', transform: `translate(${pillX} ${y - 10})`, style: onBranch ? 'cursor:pointer' : '' },
+          s('rect', { width: compact ? 74 : 178, height: 20, rx: 4, fill: 'var(--bg-2)', stroke: 'var(--line-2)' }), label(10, 14, '+ ' + text, 'tl-muted tl-sans'));
+        if (onBranch) g.addEventListener('click', () => onBranch(b));
+        svg.appendChild(g);
+      }
+    });
+    // main line: solid up to NOW, dashed after
+    svg.appendChild(s('path', { d: `M 100 ${Y_MAIN} L ${X(at)} ${Y_MAIN}`, stroke: 'var(--info)', 'stroke-width': 2, fill: 'none' }));
+    svg.appendChild(s('path', { d: `M ${X(at)} ${Y_MAIN} L ${X(Math.max(effects.length - 1, at)) + 20} ${Y_MAIN}`, stroke: 'var(--line-2)', 'stroke-width': 2, 'stroke-dasharray': '3 3', fill: 'none' }));
+    effects.forEach((e, i) => {
+      const cp = marks.get(i);
+      if (!e.checkpoint || !cp) return;
+      const flag = s('g', { class: 'tl-flag', style: onCheckpoint ? 'cursor:pointer' : '' }, s('line', { x1: X(i) - 6, x2: X(i) - 6, y1: Y_MAIN - 34, y2: Y_MAIN - 20, stroke: 'var(--info)' }), label(X(i) - 2, Y_MAIN - 23, 'C' + cp.ordinal, 'tl-info'));
+      if (onCheckpoint) flag.addEventListener('click', () => onCheckpoint(cp));
+      svg.appendChild(flag);
+    });
+    effects.forEach((e, i) => {
+      const kind = reverted.includes(e.id) ? 'reverted' : nodeKind(e, i, at);
+      const g = s('g', { class: 'tl-hit', style: onSelect ? 'cursor:pointer' : '', tabindex: onSelect ? 0 : null, role: 'button', 'aria-label': `Action ${e.seq}: ${kind}` });
+      g.append(s('circle', { cx: X(i), cy: Y_MAIN, r: 12, fill: 'transparent' }), node(kind, X(i), Y_MAIN, { selected: selected === e.id }));
+      svg.append(g, label(X(i) - 8, Y_MAIN + 22, String(i + 1).padStart(2, '0'), selected === e.id ? 'tl-strong' : 'tl-faint'));
+      if (onSelect) {
+        g.addEventListener('click', () => onSelect(e));
+        g.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onSelect(e); } });
+      }
+    });
+    if (effects.length) {
+      svg.appendChild(s('rect', { x: X(at) - 1, y: 20, width: 2, height: 148, fill: '#fff' }));
+      svg.appendChild(s('rect', { x: X(at) - 18, y: 18, width: 36, height: 16, rx: 3, fill: '#fff' }));
+      svg.appendChild(label(X(at), 30, 'NOW', 'tl-inv', 'middle'));
+    }
+    if (lanes.alt > 1) { svg.setAttribute('height', 184); svg.setAttribute('viewBox', `0 0 ${width} 184`); }
+    clear(track).appendChild(svg);
+    zoomLabel.textContent = (Math.round(zoom * 10) / 10) + '×';
+  };
+  const setZoom = value => { zoom = Math.min(2, Math.max(0.5, value)); render(); };
+  const legend = [h('span', { class: 'tl-key' }, h('span', { class: 'tl-line', style: { background: 'var(--info)' } }), h('span', { class: 'mono' }, 'main'), h('span', { class: 'faint' }, 'active')),
+    ...(branches || []).filter(b => b.name !== 'main').map(b => h('span', { class: 'tl-key' },
+      h('span', { class: ['tl-line', b.status !== 'historical' && 'dashed'], style: b.status === 'historical' ? { background: 'var(--branch-hist)' } : {} }),
+      h('span', { class: 'mono muted' }, b.name), h('span', { class: 'faint' }, b.status === 'live' ? 'active' : b.status)))];
+  const shapes = compact ? null : h('div', { class: 'tl-shapes' },
+    h('span', { class: 'tl-key' }, h('span', { class: 'ckpt-diamond' }), 'checkpoint'),
+    h('span', { class: 'tl-key' }, h('span', { class: 'tl-dot-bad' }), 'failed'),
+    h('span', { class: 'tl-key' }, h('span', { class: 'tl-sq-bad' }), 'irreversible'));
+  const el = h('div', { class: 'timeline' },
+    h('div', { class: 'tl-head' }, h('div', { class: 'tl-title' }, h('strong', null, 'Timeline'), h('div', { class: 'tl-legend' }, legend)),
+      h('div', { class: 'tl-tools' }, shapes, h('span', { class: 'tl-sep' }),
+        iconButton('zoom-out', { box: 24, size: 13, title: 'Zoom out', onClick: () => setZoom(zoom - 0.25) }), zoomLabel,
+        iconButton('zoom-in', { box: 24, size: 13, title: 'Zoom in', onClick: () => setZoom(zoom + 0.25) }),
+        iconButton('scan', { box: 24, size: 13, title: 'Reset zoom', onClick: () => setZoom(1) }))),
+    track);
+  render();
+  el.rerender = render;
+  return el;
+}

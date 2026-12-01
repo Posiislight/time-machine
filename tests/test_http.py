@@ -31,6 +31,24 @@ class HTTPTests(unittest.TestCase):
         server.Handler(connection,('127.0.0.1',12345),None)
         head,body=bytes(connection.output).split(b'\r\n\r\n',1)
         return int(head.split()[1]),json.loads(body)
+    def raw_get(self,path):
+        import io
+        raw=('GET '+path+' HTTP/1.0\r\nHost: 127.0.0.1:8765\r\n\r\n').encode()
+        class Connection:
+            def __init__(self): self.output=bytearray()
+            def makefile(self,*args): return io.BytesIO(raw)
+            def sendall(self,value): self.output.extend(value)
+        connection=Connection()
+        server.Handler(connection,('127.0.0.1',12345),None)
+        head,body=bytes(connection.output).split(b'\r\n\r\n',1)
+        return int(head.split()[1]),head.decode().lower(),body
+    def test_ui_shell_and_static_assets_are_served(self):
+        status,head,body=self.raw_get('/ui');self.assertEqual(status,200);self.assertIn('text/html',head);self.assertIn(b'id="view"',body)
+        status,head,_=self.raw_get('/static/tokens.css');self.assertEqual(status,200);self.assertIn('text/css',head)
+        status,head,_=self.raw_get('/static/ui/main.js');self.assertEqual(status,200);self.assertIn('javascript',head)
+    def test_static_rejects_traversal_and_unlisted_types(self):
+        for path in ('/static/ui/../../server.py','/static/%2e%2e/server.py','/static/..%2fserver.py','/static/ui/%2e%2e/%2e%2e/connections.json','/static/..\\server.py','/static/nope.css','/static/ui/','/static/ui/x.py'):
+            self.assertEqual(self.raw_get(path)[0],404,path)
     def probed_effect(self):
         p=FakeProbe(world={'store:a':1});self.world=p.world
         pa=patch('probes.registry',return_value={'store':p});pa.start();self.addCleanup(pa.stop)

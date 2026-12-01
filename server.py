@@ -82,6 +82,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers();self.wfile.write(data)
     def allowed(self):
         return self.headers.get('Host') in ('127.0.0.1:8765','localhost:8765')
+    STATIC_TYPES={'html':'text/html; charset=utf-8','js':'text/javascript; charset=utf-8','css':'text/css; charset=utf-8','woff2':'font/woff2','svg':'image/svg+xml','png':'image/png'}
+    def static(self,rel):
+        """Serves files under static/ only: no traversal, no encoded characters, allowlisted extensions."""
+        root=(BASE/'static').resolve()
+        if not rel or '%' in rel or '\\' in rel or '\x00' in rel or any(part in ('','.','..') for part in rel.split('/')):return self.send(404,{'error':'Not found'})
+        kind=self.STATIC_TYPES.get(rel.rsplit('.',1)[-1].lower()) if '.' in rel else None
+        target=(root/rel).resolve()
+        if not kind or root not in target.parents or not target.is_file():return self.send(404,{'error':'Not found'})
+        self.send(200,target.read_bytes(),kind)
     def do_GET(self):
         if not self.allowed(): return self.send(403,{'error':'Local requests only'})
         if urlparse(self.path).path=='/mcp': return self.send(405,{'error':'Use POST for MCP'})
@@ -113,6 +122,8 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/ui/demo/scenarios':lambda:ui.demo_scenarios()}
                 if u.path in routes: return self.send(200,routes[u.path]())
                 return self.send(404,{'error':'Not found'})
+            if u.path=='/ui': return self.send(200,(BASE/'static'/'ui.html').read_bytes(),'text/html; charset=utf-8')
+            if u.path.startswith('/static/'): return self.static(u.path[len('/static/'):])
             name={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/classic':'classic.html','/classic.js':'classic.js','/classic.css':'classic.css'}.get(u.path)
             if not name:return self.send(404,{'error':'Not found'})
             kind={'html':'text/html; charset=utf-8','js':'application/javascript','css':'text/css'}[name.split('.')[-1]]
