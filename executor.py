@@ -1,5 +1,6 @@
 """Recovery executor: runs an approved plan newest first, through the Gate, and reports honest outcome states."""
 import hashlib
+import time
 
 import actions
 import classifier
@@ -10,7 +11,8 @@ from mcp_client import McpError
 
 
 class Executor:
-    def __init__(self, sessions, gate, planner, undo_engine, clients, native=None, patterns=None, continuation=None):
+    def __init__(self, sessions, gate, planner, undo_engine, clients, native=None, patterns=None, continuation=None, control=None):
+        self.control = control
         self.sessions, self.gate, self.planner, self.undo = sessions, gate, planner, undo_engine
         self.clients, self.native, self.patterns, self.continuation = clients, native or {}, patterns, continuation
 
@@ -25,17 +27,32 @@ class Executor:
             raise ValueError('Approve these steps first: ' + ', '.join(missing))
         for eid in plan['cancel']:
             self.gate.cancel(sid, eid)
-        results = []
+        results, interrupted = [], None
+        self.sessions.record(sid, 'recovery_started', {'total': len(plan['steps'])})
         for step in plan['steps']:
+            if self.control and self.control.get(sid)['abort']:
+                interrupted = 'aborted'
+                self.control.flag(sid, 'abort', False)
+                self.sessions.record(sid, 'recovery_aborted', {})
+                break
+            began = time.monotonic()
+            self.sessions.record(sid, 'recovery_step', {'step': step['id'], 'effect': step['effect'], 'state': 'running', 'seconds': 0})
             state, evidence = self._step(sid, step)
+            self.sessions.record(sid, 'recovery_step', {'step': step['id'], 'effect': step['effect'], 'state': state,
+                                                        'seconds': round(time.monotonic() - began, 2)})
             results.append({'step': step['id'], 'effect': step['effect'], 'detail': step['detail'], 'source': step['source'],
                             'state': state, 'evidence': evidence})
             if state not in outcomes.RESTORED:
                 break
+            if self.control and self.control.get(sid)['pause_after_step'] and len(results) < len(plan['steps']):
+                interrupted = 'paused'
+                self.control.flag(sid, 'pause_after_step', False)
+                self.sessions.record(sid, 'recovery_paused', {'after': step['id']})
+                break
         remaining = [s['id'] for s in plan['steps'][len(results):]]
         states = [r['state'] for r in results] + [k['state'] for k in plan['kept']]
         out = {'steps': results, 'kept': plan['kept'], 'cancelled': plan['cancel'], 'remaining': remaining,
-               'state': outcomes.run_state(states, len(remaining)), 'memory_restored': False}
+               'state': outcomes.run_state(states, len(remaining)), 'memory_restored': False, 'interrupted': interrupted}
         self.sessions.record(sid, 'recovery_run', {'state': out['state'], 'steps': [[r['step'], r['state']] for r in results],
                                                    'remaining': remaining})
         if checkpoint:
