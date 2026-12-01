@@ -8,6 +8,8 @@ import { rollbackScreen } from './screens/rollback.js';
 import { selectiveScreen } from './screens/selective.js';
 import { recoveryScreen } from './screens/recovery.js';
 import { irreversibleScreen } from './screens/irreversible.js';
+import { branchesScreen } from './screens/branches.js';
+import { compareScreen } from './screens/compare.js';
 
 init(document.getElementById('top'));
 route('/sessions', sessionsScreen);
@@ -17,5 +19,7 @@ route('/s/:id/rollback', rollbackScreen);
 route('/s/:id/selective', selectiveScreen);
 route('/s/:id/recovery', recoveryScreen);
 route('/s/:id/irreversible', irreversibleScreen);
+route('/s/:id/branches', branchesScreen);
+route('/s/:id/compare/:a/:b', compareScreen);
 route('/_components', () => gallery());
 start(document.getElementById('view'), '/sessions');
