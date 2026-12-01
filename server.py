@@ -22,11 +22,13 @@ from chat import Chat
 from compensations import Compensations
 from uiapi import UiApi
 from observed import ObservedStore
+from flashsale import FlashSale
 BASE=Path(__file__).resolve().parent
 if (BASE/'.env').exists():
     for line in (BASE/'.env').read_text(encoding='utf-8-sig').splitlines():
         if '=' in line and not line.lstrip().startswith('#'):
             k,v=line.split('=',1);os.environ.setdefault(k.strip(),v.strip().strip('"').strip("'"))
+PORT=int(os.environ.get('TIME_MACHINE_PORT') or 8765)
 store=Store(Path(os.environ.get('TIME_MACHINE_DATA') or BASE/'data')); token=os.environ.get('TIME_MACHINE_TOKEN','').strip() or secrets.token_urlsafe(32); active=set(); errors={}; guard=threading.Lock()
 for old in store.list_runs():
     if old['status']=='running': store.status(old['id'],'interrupted')
@@ -38,6 +40,28 @@ def sample():
     store.save_messages(r,store.messages(r)+[{'role':'assistant','content':'Sample fixture: this catalogue intentionally uses carton prices as unit prices. Select the imported-data checkpoint and branch to correct the assumption.'}])
     store.checkpoint(r,'Incorrect pricing · sample fixture');store.status(r,'review');return r
 
+_flash={}
+def flash():
+    """The flash-sale demo world, one per data folder. Its state lives in its own database file next to Time Machine's."""
+    key=str(store.root)
+    with guard:
+        if key not in _flash:_flash[key]=FlashSale(store.root,agent_pace=float(os.environ.get('FLASH_AGENT_PACE') or .45),rewind_pace=float(os.environ.get('FLASH_REWIND_PACE') or .5))
+        return _flash[key]
+def flash_get(path,q):
+    fs=flash();one=lambda k:q[k][0];opt=lambda k:q.get(k,[None])[0]
+    routes={'overview':lambda:fs.overview(),'app':lambda:fs.app(one('name')),'agent':lambda:fs.agent_status(),'timeline':lambda:{'events':fs.timeline(opt('branch'))},
+            'event':lambda:fs.event(one('id')),'checkpoints':lambda:{'checkpoints':fs.checkpoints(opt('branch'))},
+            'rewind/preview':lambda:fs.rewind_preview(one('branch'),one('checkpoint')),'rewind/status':lambda:{'rewind':fs.rewind_status(opt('id'))},
+            'branch':lambda:fs.branch_status(one('id')),'compare':lambda:fs.compare(),'policy':lambda:{'policy':fs.policy()}}
+    name=path[len('/api/fs/'):]
+    return routes[name]() if name in routes else None
+def flash_post(path,b):
+    fs=flash()
+    routes={'reset':lambda:fs.reset(),'agent/start':lambda:fs.agent_start(b.get('pace')),'human/damage':lambda:fs.human_damage(b.get('warehouse','EWR'),b.get('qty',5)),
+            'dispatcher/release':lambda:{'events':fs.dispatcher_release()},'rewind/start':lambda:fs.rewind_start(b['branch'],b['checkpoint'],b.get('receipt'),b.get('inject')),
+            'rewind/retry':lambda:fs.rewind_retry(b['id']),'branch/create':lambda:fs.branch_create(b['checkpoint']),'branch/run':lambda:fs.branch_run(b['branch'])}
+    name=path[len('/api/fs/'):]
+    return routes[name]() if name in routes else None
 def background(r):
     try: execute(store,r)
     except Exception as e: errors[r]=str(e)
@@ -73,6 +97,11 @@ def runtime():
 def reset_runtime():
     global _runtime
     with _runtime_lock: store.close(); _runtime=None
+def session_computer(engine,sid):
+    """The computer attached to a session: a computer resource, or the one a live agent task runs on."""
+    resources=engine.state(sid)['document']['resources']
+    return ((resources.get('computer') or {}).get('state') or {}).get('id') or ((resources.get('agent') or {}).get('state') or {}).get('computer')
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
     def send(self,status,value,kind='application/json',headers=None):
@@ -81,7 +110,7 @@ class Handler(BaseHTTPRequestHandler):
         for k,v in (headers or {}).items(): self.send_header(k,v)
         self.end_headers();self.wfile.write(data)
     def allowed(self):
-        return self.headers.get('Host') in ('127.0.0.1:8765','localhost:8765')
+        return self.headers.get('Host') in (f'127.0.0.1:{PORT}',f'localhost:{PORT}')
     STATIC_TYPES={'html':'text/html; charset=utf-8','js':'text/javascript; charset=utf-8','css':'text/css; charset=utf-8','woff2':'font/woff2','svg':'image/svg+xml','png':'image/png'}
     def static(self,rel):
         """Serves files under static/ only: no traversal, no encoded characters, allowlisted extensions."""
@@ -112,6 +141,9 @@ class Handler(BaseHTTPRequestHandler):
             if u.path=='/api/patterns': return self.send(200,{'patterns':runtime()['patterns'].export()})
             if u.path=='/api/patterns/export': return self.send(200,runtime()['patterns'].export())
             if u.path=='/api/connections': return self.send(200,{'connections':connections.public(runtime()['conn'])})
+            if u.path.startswith('/api/fs/'):
+                found=flash_get(u.path,q)
+                return self.send(404,{'error':'Not found'}) if found is None else self.send(200,found)
             if u.path.startswith('/api/ui/'):
                 ui=runtime()['ui'];one=lambda k:q[k][0];sid=q.get('id',[''])[0]
                 routes={'/api/ui/sessions':lambda:ui.sessions(q.get('filter',[None])[0],q.get('q',[''])[0]),
@@ -120,7 +152,9 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/ui/live/frame':lambda:ui.live_frame(sid),'/api/ui/branches':lambda:ui.branches(sid),
                         '/api/ui/compare':lambda:ui.compare(sid,one('a'),one('b')),
                         '/api/ui/demo/scenarios':lambda:ui.demo_scenarios(),'/api/ui/audit':lambda:ui.audit(sid),'/api/ui/autorun/status':lambda:ui.autorun_status(sid),
-                        '/api/ui/rollback/preview':lambda:ui.rollback_preview(sid,q.get('checkpoint',[None])[0],[x for x in q.get('effects',[''])[0].split(',') if x] or None)}
+                        '/api/ui/rollback/preview':lambda:ui.rollback_preview(sid,q.get('checkpoint',[None])[0],[x for x in q.get('effects',[''])[0].split(',') if x] or None),
+                        '/api/ui/forward/preview':lambda:ui.forward_preview(sid,q.get('checkpoint',[None])[0],[x for x in q.get('effects',[''])[0].split(',') if x] or None),
+                        '/api/ui/forward/result':lambda:ui.forward_result(sid)}
                 if u.path in routes: return self.send(200,routes[u.path]())
                 return self.send(404,{'error':'Not found'})
             if u.path in ('/','/ui'): return self.send(200,(BASE/'static'/'ui.html').read_bytes(),'text/html; charset=utf-8')
@@ -142,12 +176,16 @@ class Handler(BaseHTTPRequestHandler):
             if size<1 or size>2_100_000:raise ValueError('Invalid request size')
             b=json.loads(self.rfile.read(size)); path=urlparse(self.path).path
             if not isinstance(b,dict): raise ValueError('Expected a JSON object')
+            if path.startswith('/api/fs/'):
+                found=flash_post(path,b)
+                return self.send(404,{'error':'Not found'}) if found is None else self.send(200,found)
             if path.startswith('/api/ui/'):
                 ui=runtime()['ui'];sid=b.get('session')
                 routes={'/api/ui/session/pause':lambda:ui.pause(sid),'/api/ui/session/resume':lambda:ui.resume(sid),
                         '/api/ui/session/stop':lambda:ui.stop(sid),'/api/ui/session/pause-step':lambda:ui.pause_after_step(sid),
                         '/api/ui/session/abort':lambda:ui.abort(sid),
                         '/api/ui/recovery/start':lambda:ui.recovery_start(sid,b['receipt'],b.get('approvals') or [],b.get('checkpoint'),b.get('effects')),
+                        '/api/ui/forward/start':lambda:ui.forward_start(sid,b['receipt'],b.get('checkpoint'),b.get('effects')),
                         '/api/ui/chat':lambda:ui.chat(sid,b['text']),
                         '/api/ui/live/refresh':lambda:ui.live_refresh(sid),
                         '/api/ui/autorun/start':lambda:ui.autorun_start(sid,b['task'],b.get('max_steps')),
@@ -178,11 +216,14 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/live/capture': return self.send(200,Live().capture(b['computer']))
             if path=='/api/live/action':
                 engine=Sessions(store)
-                resource=engine.state(b['session'])['document']['resources'].get('computer',{})
-                if resource.get('state',{}).get('id')!=b['computer']:raise ValueError('Computer does not match session')
+                if session_computer(engine,b['session'])!=b['computer']:raise ValueError('Computer does not match session')
                 eid=engine.effect(b['session'],secrets.token_hex(16),'external','pending',b.get('description','Live computer input; external outcome requires review'))
                 result=Live().action(b['computer'],b['action'])
                 return self.send(200,{'result':result,'effect':eid})
+            if path=='/api/live/viewer':
+                computer=session_computer(Sessions(store),b['session'])
+                if not computer:raise ValueError('This session has no computer')
+                return self.send(200,Live().viewer(computer))
             if path=='/api/live/suggest': return self.send(200,Live().suggest(b['computer'],b['task']))
             if path=='/api/effect/approve': runtime()['gate'].approve(b['session'],b['effect'],b['decision']); return self.send(200,{'ok':True})
             if path=='/api/effect/cancel': runtime()['gate'].cancel(b['session'],b['effect']); return self.send(200,{'ok':True})
@@ -226,7 +267,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200,result)
         except (ValueError,KeyError,OSError) as e:self.send(400,{'error':str(e)})
 if __name__=='__main__':
-    print('Time Machine: http://127.0.0.1:8765 — Ctrl+C to stop',flush=True)
-    if os.environ.get('NO_BROWSER')!='1':threading.Timer(.8,lambda:webbrowser.open('http://127.0.0.1:8765')).start()
+    print(f'Time Machine: http://127.0.0.1:{PORT} — Ctrl+C to stop',flush=True)
+    if os.environ.get('NO_BROWSER')!='1':threading.Timer(.8,lambda:webbrowser.open(f'http://127.0.0.1:{PORT}')).start()
     print('Cancelled held sends from the last run:',Sessions(store).cancel_held('Cancelled: Time Machine restarted during hold'),flush=True)
-    ThreadingHTTPServer(('127.0.0.1',8765),Handler).serve_forever()
+    ThreadingHTTPServer(('127.0.0.1',PORT),Handler).serve_forever()

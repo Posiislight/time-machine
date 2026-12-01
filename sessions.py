@@ -307,6 +307,19 @@ class Sessions:
             db.execute('UPDATE session_effects SET status=? WHERE id=?', ('undone', eid))
             self._event(db, row, 'undone', {'id': eid, 'evidence': evidence})
 
+    def mark_redone(self, sid, eid, evidence):
+        """Record that a roll forward put an undone action back in effect, checked against its recorded after-state."""
+        if not isinstance(evidence, str) or not evidence.strip():
+            raise ValueError('Evidence is required')
+        with self.store.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = self._row(db, sid)
+            effect = db.execute('SELECT * FROM session_effects WHERE id=? AND lineage=?', (eid, row['lineage'])).fetchone()
+            if not effect or effect['status'] != 'undone':
+                raise ValueError('Only undone actions can be put back')
+            db.execute('UPDATE session_effects SET status=? WHERE id=?', ('completed', eid))
+            self._event(db, row, 'redone', {'id': eid, 'evidence': evidence})
+
     def _plan(self, db, sid, cid):
         row = self._row(db, sid)
         cp = db.execute('SELECT * FROM session_checkpoints WHERE id=? AND session=?', (cid, sid)).fetchone()

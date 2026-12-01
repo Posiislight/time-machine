@@ -24,7 +24,7 @@ function checks(record) {
 }
 
 /**
- * ctx: {effects, index, detail, tab, setTab, close, step(delta), nav: {rollback, checkpoint, compare, rewind, undo, select}, checkpointFor}
+ * ctx: {effects, index, detail, tab, setTab, close, step(delta), nav: {rollback, checkpoint, compare, rewind, undo, forward, select}, checkpointFor}
  */
 export function inspector(ctx) {
   const { effects, index, detail, tab, setTab, close, step, nav, checkpoint } = ctx;
@@ -88,15 +88,17 @@ export function inspector(ctx) {
   const act = (glyph, label, onClick, opts = {}) => h('button', { type: 'button', class: ['act-btn', opts.primary && 'primary'], disabled: !!opts.disabled, on: { click: onClick }, title: opts.title || null },
     glyph === 'diamond' ? h('span', { class: 'ckpt-diamond', style: 'width:9px;height:9px' }) : icon(glyph, opts.primary ? 14 : 13, opts.disabled ? 'var(--tx-3)' : null), h('span', null, label));
   const readOnly = detail.reversibility === 'read-only';
+  const undone = detail.raw && detail.raw.status === 'undone';
   const foot = h('div', { class: 'insp-foot' },
-    readOnly ? h('div', { class: 'why nothing-to-undo' }, icon('eye', 13), h('span', null, 'This step only looked at the page. Nothing was changed, so there is nothing to undo.'))
+    undone && nav.forward ? act('redo-2', `Put back #${number} (roll forward)`, nav.forward, { primary: true })
+    : readOnly ? h('div', { class: 'why nothing-to-undo' }, icon('eye', 13), h('span', null, 'This step only looked at the page. Nothing was changed, so there is nothing to undo.'))
       : detail.reversibility === 'irreversible'
         ? act('lock', 'Compensation options for #' + number, nav.irreversible, { primary: true })
         : act('eye', `Preview rollback of #${number}${dependents.length ? ` and ${dependents.length} dependent${dependents.length === 1 ? '' : 's'}` : ''}`, nav.rollback, { primary: true }),
     h('div', { class: 'pair' }, act('diamond', checkpoint ? `Inspect checkpoint C${checkpoint.ordinal}` : 'No checkpoint before this', nav.checkpoint, { disabled: !checkpoint }),
       act('columns-2', 'Compare states', nav.compare)),
     h('div', { class: 'pair' }, act('git-branch-plus', 'Rewind & branch', nav.rewind, { disabled: !checkpoint, title: checkpoint ? '' : 'Needs a checkpoint before this action' }),
-      readOnly ? null : act('ban', `Undo only #${number}`, nav.undo, { disabled: dependents.length > 0, title: reason || '' })),
+      readOnly || undone ? null : act('ban', `Undo only #${number}`, nav.undo, { disabled: dependents.length > 0, title: reason || '' })),
     reason && !readOnly ? h('div', { class: 'why' }, icon('info', 12), h('span', null, reason)) : null);
 
   const body = h('div', { class: 'insp-body' }, tab === 'evidence' ? evidence() : tab === 'raw' ? raw() : overview());

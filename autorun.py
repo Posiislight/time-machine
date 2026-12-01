@@ -64,7 +64,7 @@ class AutoRun:
         with self._lock:
             if self._runs.get(sid, {}).get('running'):
                 raise ValueError('The agent is already running on this session')
-            self._runs[sid] = {'running': True, 'steps': 0, 'done': False, 'reason': None, 'suggestion': None, 'stop': False}
+            self._runs[sid] = {'running': True, 'steps': 0, 'done': False, 'reason': None, 'suggestion': None, 'needs_human': False, 'stop': False}
             thread = threading.Thread(target=self._run, args=(sid, task.strip(), computer, limit), daemon=True)
             self._threads[sid] = thread
         thread.start()
@@ -80,8 +80,8 @@ class AutoRun:
         with self._lock:
             run = self._runs.get(sid)
             if not run:
-                return {'running': False, 'steps': 0, 'done': False, 'reason': None, 'suggestion': None}
-            return {k: run[k] for k in ('running', 'steps', 'done', 'reason', 'suggestion')}
+                return {'running': False, 'steps': 0, 'done': False, 'reason': None, 'suggestion': None, 'needs_human': False}
+            return {k: run[k] for k in ('running', 'steps', 'done', 'reason', 'suggestion', 'needs_human')}
 
     def wait(self, sid, timeout=10):
         thread = self._threads.get(sid)
@@ -101,8 +101,8 @@ class AutoRun:
         with self._lock:
             self._runs[sid].update(fields)
 
-    def _end(self, sid, reason, done=False, suggestion=None):
-        self._set(sid, running=False, done=done, reason=reason, suggestion=suggestion)
+    def _end(self, sid, reason, done=False, suggestion=None, needs_human=False):
+        self._set(sid, running=False, done=done, reason=reason, suggestion=suggestion, needs_human=needs_human)
 
     def _halt(self, sid):
         """Why the run must end now, or None. A paused session waits here until it is resumed."""
@@ -116,10 +116,10 @@ class AutoRun:
                 return None
             self.sleep(self.poll)
 
-    def _ask(self, sid, explanation, action):
-        text = 'Needs your approval: ' + str(explanation or 'the next step')
+    def _ask(self, sid, explanation, action, prefix='Needs your approval: '):
+        text = prefix + str(explanation or 'the next step')
         self.chat.add(sid, 'system', text[:3900])
-        self._end(sid, text, suggestion={'explanation': explanation, 'action': action} if action else None)
+        self._end(sid, text, suggestion={'explanation': explanation, 'action': action} if action else None, needs_human=True)
 
     def _progress(self, task, steps):
         if not steps:
@@ -155,6 +155,8 @@ class AutoRun:
                 unusable = 0
                 explanation, action = str(suggestion.get('explanation') or '').strip(), suggestion.get('action')
                 if not action:
+                    if suggestion.get('needs_human'):
+                        return self._ask(sid, explanation or 'a step only you can do', None, 'Needs your input: ')
                     if explanation:
                         self.chat.add(sid, 'agent', explanation[:3900])
                     return self._end(sid, 'Task finished', done=True)

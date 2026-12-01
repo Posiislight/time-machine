@@ -182,6 +182,16 @@ class AutoRunTests(unittest.TestCase):
         status = self.go([{'explanation': 'Press Enter to submit the URL', 'action': {'action': 'key', 'text': 'Return'}}])
         self.assertEqual(status['steps'], 1)
 
+    def test_model_asking_for_a_person_is_not_reported_as_finished(self):
+        status = self.go([{'explanation': 'Sign in to continue', 'action': None, 'needs_human': True}])
+        self.assertEqual((status['done'], status['needs_human'], status['reason']), (False, True, 'Needs your input: Sign in to continue'))
+        self.assertEqual(self.texts('system'), ['Needs your input: Sign in to continue'])
+
+    def test_needs_human_only_when_waiting_on_a_person(self):
+        self.assertFalse(self.go([click()])['needs_human'])
+        self.assertTrue(self.go([click('Pay now')])['needs_human'])
+        self.assertTrue(self.go([click()], task='Enter my password on the site')['needs_human'])
+
     def test_unsupported_action_needs_approval(self):
         status = self.go([{'explanation': 'Open the terminal', 'action': {'action': 'open_app', 'text': 'terminal'}}])
         self.assertEqual(self.live.actions, [])

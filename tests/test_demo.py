@@ -87,7 +87,7 @@ class DemoTests(unittest.TestCase):
         rt = {'sessions': self.sessions, 'branches': self.branches, 'compensations': self.comp}
         ui = UiApi(rt)
         listed = ui.demo_scenarios()['scenarios']
-        self.assertEqual([s['id'] for s in listed], ['shopping', 'workplace', 'irreversible'])
+        self.assertEqual([s['id'] for s in listed], ['workplace', 'irreversible'])
         self.assertNotIn('effects', listed[0])
         out = ui.demo_play('shopping')
         self.assertEqual(len(self.sessions.effects(out['id'])), 12)

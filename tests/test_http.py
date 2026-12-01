@@ -61,6 +61,20 @@ class HTTPTests(unittest.TestCase):
         eid=self.request('/api/session?id='+sid)[1]['effects'][0]['id']
         self.assertEqual(self.request('/api/session/settle',{'session':sid,'effect':eid})[0],200)
         return sid
+    def test_viewer_route_returns_a_control_link_for_the_session_computer(self):
+        cid='11111111-2222-3333-4444-555555555555'
+        sid=self.request('/api/session/task',{'title':'Edit','computer':cid})[1]['id']
+        with patch.object(server.Live,'request',return_value={'url':'https://viewer.example/x'}) as call, patch.object(server.Live,'path',lambda self,c:'/c/'+c):
+            self.assertEqual(self.request('/api/live/viewer',{'session':sid}),(200,{'url':'https://viewer.example/x'}))
+        self.assertEqual(call.call_args[0][0],'/c/'+cid+'/viewer');self.assertEqual(call.call_args[0][1]['mode'],'control')
+        with patch.object(server.Live,'request',return_value={'url':'javascript:alert(1)'}), patch.object(server.Live,'path',lambda self,c:'/c/'+c):
+            self.assertEqual(self.request('/api/live/viewer',{'session':sid})[0],400)
+    def test_approving_a_live_task_suggestion_accepts_its_computer(self):
+        cid='11111111-2222-3333-4444-555555555555'
+        sid=self.request('/api/session/task',{'title':'Edit','computer':cid})[1]['id']
+        with patch.object(server.Live,'action',return_value={'ok':True}):
+            status,body=self.request('/api/live/action',{'session':sid,'computer':cid,'action':{'action':'key','text':'Return'}})
+        self.assertEqual(status,200,body)
     def test_mcp_route_initializes_through_runtime(self):
         import tempfile as tf
         from fake_mcp import FakeMcp
@@ -115,7 +129,7 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(self.request('/api/ui/branches?id='+sid)[1]['branches'][0]['name'],'main')
             self.assertEqual(self.request('/api/ui/nothing')[0],404)
             status,scenarios=self.request('/api/ui/demo/scenarios')
-            self.assertEqual((status,len(scenarios['scenarios'])),(200,3))
+            self.assertEqual((status,len(scenarios['scenarios'])),(200,2))
             self.assertEqual(self.request('/api/ui/demo/play',{'id':'shopping'},token=False)[0],403)
             status,played=self.request('/api/ui/demo/play',{'id':'shopping'})
             self.assertEqual(status,200)

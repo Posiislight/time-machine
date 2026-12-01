@@ -15,13 +15,14 @@ import probes
 import undo as undo_rules
 from autorun import AutoRun
 from branches import Branches
+from forward import Forward
 from live import Live
 
 log = logging.getLogger(__name__)
 
 REVIEW_STATES = ('Partially restored', 'Failed', 'Conflict detected', 'Uncertain')
 RESTORED = ('Confirmed restored', 'Reported successful')
-AUDIT_KINDS = ('session_', 'recovery_', 'compensation_', 'discrepancy_', 'irreversible_', 'branch_', 'rewound', 'undone', 'continuation', 'page_refresh')
+AUDIT_KINDS = ('session_', 'recovery_', 'compensation_', 'discrepancy_', 'irreversible_', 'branch_', 'rewound', 'undone', 'continuation', 'page_refresh', 'forward_', 'redone')
 TIER_LABEL = {'service': 'API', 'page': 'DOM', 'manual': 'Manual', 'none': '—'}
 
 
@@ -132,8 +133,9 @@ def _host(effects):
 class UiApi:
     def __init__(self, rt, live=None, refresh_wait=1.5):
         self.rt, self._live, self.refresh_wait = rt, live, refresh_wait
-        self._jobs, self._lock = {}, threading.Lock()
+        self._jobs, self._forwards, self._lock = {}, {}, threading.Lock()
         self._auto = None
+        self._forward = None
 
     @property
     def auto(self):
@@ -153,13 +155,19 @@ class UiApi:
             return 'paused'
         if control['state'] == 'stopped':
             return 'idle'
-        started = max((e['seq'] for e in events if e['kind'] == 'recovery_started'), default=0)
-        runs = [e for e in events if e['kind'] == 'recovery_run']
-        if started and started > (runs[-1]['seq'] if runs else 0):
+        if self._recovering(events):
             return 'recovering'
+        runs = [e for e in events if e['kind'] == 'recovery_run']
         if runs and _detail(runs[-1]).get('state') in REVIEW_STATES:
             return 'awaiting review'
         return 'running'
+
+    @staticmethod
+    def _recovering(events, kind='recovery'):
+        """A recovery (or, with kind='forward', a roll forward) started and has not finished yet."""
+        started = max((e['seq'] for e in events if e['kind'] == kind + '_started'), default=0)
+        finished = max((e['seq'] for e in events if e['kind'] == kind + '_run'), default=0)
+        return bool(started) and started > finished
 
     def _summary(self, sid):
         state = self.rt['sessions'].state(sid)
@@ -214,7 +222,8 @@ class UiApi:
                 'control': self.rt['control'].get(sid), 'effects': effects, 'checkpoints': marks,
                 'dependencies': [list(p) for p in undo_rules.edges(state['effects'])],
                 'branches': self.rt['branches'].list(sid), 'chat': self.rt['chat'].list(sid), 'outcome': self._outcome(state),
-                'position': self._position(state, marks)}
+                'position': self._position(state, marks), 'rewinds': self._rewinds(state, marks),
+                'recovering': self._recovering(state['events']), 'forwarding': self._recovering(state['events'], 'forward')}
 
     def action(self, sid, eid):
         state = self.rt['sessions'].state(sid)
@@ -252,6 +261,60 @@ class UiApi:
             mark_id = next((m['id'] for m in marks if m['position'] == last + 1), None)
         return {'seq': last + 1, 'effect': effects[last]['id'] if last >= 0 else None, 'checkpoint': mark_id,
                 'title': effect_title(effects[last]) if last >= 0 else None}
+
+    @staticmethod
+    def _rewinds(state, marks):
+        """Every rollback and roll forward, in order, as a move along the timeline (seqs are 1-based, 0 = the start).
+        kind: 'back' (steps undone) or 'forward' (undone steps put back). from: the step in effect when it ran; steps: the
+        steps it moved; target: where it went (for 'back' the checkpoint, or just before the first step it undid; for
+        'forward' the last step it put back); to: the step in effect afterwards (the same as 'from' when only middle steps
+        moved). Each run is one move; undos outside a run join the one before them until the agent acts again.
+        'current' is true while no new action came after it; 'latest' marks the newest move."""
+        effects = state['effects']
+        index = {e['id']: i for i, e in enumerate(effects)}
+        failed = {e['id'] for e in effects if e['status'] == 'not_completed'}
+        positions = {m['id']: m['position'] for m in marks}
+        ordinal = {m['id']: m['ordinal'] for m in marks}
+        gone, seen, groups, group, target = set(), 0, [], None, None
+
+        def at():   # last step in effect among the actions recorded so far
+            return max((i for i in range(min(seen, len(effects))) if effects[i]['id'] not in gone and effects[i]['id'] not in failed), default=-1)
+
+        for e in state['events']:
+            kind = e['kind']
+            detail = _detail(e) if kind in ('recovery_started', 'forward_started', 'rewound', 'undone', 'redone') else {}
+            if kind == 'external_action':
+                seen, group, target = seen + 1, None, None
+                for g in groups:
+                    g['current'] = False
+            elif kind in ('recovery_started', 'forward_started'):
+                group, target = None, detail.get('checkpoint')
+            elif kind == 'rewound' and group is not None:
+                group['checkpoint_id'] = detail.get('checkpoint') or group['checkpoint_id']
+            elif kind in ('undone', 'redone') and detail.get('id') in index:
+                move = 'back' if kind == 'undone' else 'forward'
+                if group is None or group['kind'] != move:
+                    group = {'kind': move, 'from': at() + 1, 'moved': [], 'checkpoint_id': target, 'current': True}
+                    groups.append(group)
+                if move == 'back':
+                    gone.add(detail['id'])
+                else:
+                    gone.discard(detail['id'])
+                group['moved'].append(detail['id'])
+                group['to'], group['time'] = at() + 1, e['created']
+        out = []
+        for g in groups:
+            cid = g['checkpoint_id']
+            steps = sorted(index[x] + 1 for x in g['moved'])
+            if g['kind'] == 'back':
+                goal = min(positions[cid] if cid in positions else steps[0] - 1, steps[0] - 1)
+            else:
+                goal = steps[-1]
+            out.append({'kind': g['kind'], 'from': g['from'], 'to': g['to'], 'target': goal, 'steps': steps,
+                        'undone': g['moved'] if g['kind'] == 'back' else [], 'redone': g['moved'] if g['kind'] == 'forward' else [],
+                        'checkpoint_id': cid, 'checkpoint': f"C{ordinal[cid]}" if cid in ordinal else None, 'time': g['time'],
+                        'titles': [effect_title(effects[n - 1]) for n in steps], 'current': g['current'], 'latest': g is groups[-1]})
+        return out
 
     @staticmethod
     def _outcome(state):
@@ -445,6 +508,71 @@ class UiApi:
         job['thread'].start()
         return {'started': True, 'run': job['id']}
 
+    # -- roll forward ----------------------------------------------------------------------
+    @property
+    def forward(self):
+        with self._lock:
+            if self._forward is None:
+                self._forward = self.rt.get('forward') or Forward(self.rt['sessions'], self.rt.get('adapters') or {}, self._is_demo, delay=1.0, title=effect_title)
+            return self._forward
+
+    def forward_preview(self, sid, checkpoint=None, effects=None):
+        """What a roll forward would put back, oldest first, and the checkpoints it can go forward to."""
+        plan = self.forward.plan(sid, checkpoint, effects)
+        everything = self.rt['sessions'].effects(sid)
+        number = {e['id']: i + 1 for i, e in enumerate(everything)}
+        by_id = {e['id']: e for e in everything}
+        steps = [{**s, 'seq': number[s['effect']], 'title': effect_title(by_id[s['effect']]),
+                  'tool': by_id[s['effect']].get('tool') or by_id[s['effect']]['kind'], 'reversibility': undo_rules.classify(by_id[s['effect']]),
+                  'how': ' · '.join(f'{k} ← {_show(v)}' for k, v in (s.get('expected') or {}).items() if v is not None)} for s in plan['steps']]
+        marks = self.rt['branches'].checkpoints(sid)
+        undone = [i for i, e in enumerate(everything) if e['status'] == 'undone']
+        targets = [{'id': m['id'], 'ordinal': m['ordinal'], 'label': m['label'], 'position': m['position'],
+                    'count': len([i for i in undone if i < m['position']])} for m in marks]
+        mark = next((m for m in marks if m['id'] == checkpoint), None)
+        return {'plan': plan, 'view': {'steps': steps, 'targets': [x for x in targets if x['count']], 'undone': len(undone),
+                                       'demo': self._is_demo(sid), 'host': _host(everything),
+                                       'target': {'id': mark['id'], 'ordinal': mark['ordinal'], 'label': mark['label']} if mark else None,
+                                       'runnable': len([s for s in steps if s['source'] != 'unsupported'])}}
+
+    def forward_start(self, sid, receipt, checkpoint=None, effects=None):
+        self.forward.plan(sid, checkpoint, effects)   # fail fast on a bad request, before any thread
+        with self._lock:
+            job = self._forwards.get(sid)
+            if (job and job['running']) or (self._jobs.get(sid) or {}).get('running'):
+                raise ValueError('A rollback or roll forward is already running')
+            job = {'id': uuid.uuid4().hex[:12], 'running': True, 'result': None, 'error': None}
+            job['thread'] = threading.Thread(target=self._run_forward, args=(sid, job, receipt, checkpoint, effects), daemon=True)
+            self._forwards[sid] = job
+        job['thread'].start()
+        return {'started': True, 'run': job['id']}
+
+    def _run_forward(self, sid, job, receipt, checkpoint, effects):
+        try:
+            job['result'] = self.forward.run(sid, receipt, checkpoint, effects)
+            self.refresh_after(sid, job['result'])
+        except Exception as error:   # shown to the person through forward_result; never raised into the thread
+            log.exception('Roll forward failed')
+            job['error'] = str(error)
+        finally:
+            job['running'] = False
+
+    def forward_result(self, sid):
+        """The latest roll forward: its steps (live while running), result and error."""
+        job = self._forwards.get(sid)
+        events = self.rt['sessions'].state(sid)['events']
+        start = max((i for i, e in enumerate(events) if e['kind'] == 'forward_started'), default=None)
+        final = {}
+        for e in events[start + 1:] if start is not None else []:
+            if e['kind'] == 'forward_step':
+                d = _detail(e)
+                final[d['step']] = d
+            elif e['kind'] == 'forward_run':
+                break
+        return {'running': bool(job and job['running']), 'run_id': job['id'] if job else None, 'error': job['error'] if job else None,
+                'result': job['result'] if job else None, 'steps': list(final.values()),
+                'total': _detail(events[start]).get('total') if start is not None else 0}
+
     def _run(self, executor, sid, job, receipt, approvals, checkpoint, effects):
         try:
             job['result'] = executor.run(sid, receipt, approvals, checkpoint, effects)
@@ -618,10 +746,14 @@ class UiApi:
         computer = self._computer(sid)
         if not computer:
             return {'connected': False, 'reason': 'No computer is attached to this session'}
+        last = self.__dict__.setdefault('_last_frames', {})
         try:
             shot = self.live.capture(computer)
         except (ValueError, OSError) as error:
+            if computer in last:   # the computer went idle: keep showing its last picture
+                return {'connected': True, 'stale': True, 'image': last[computer]['image'], 'mime': last[computer]['mime'], 'reason': str(error)}
             return {'connected': False, 'reason': str(error)}
+        last[computer] = {'image': shot['image'], 'mime': shot['mime']}
         return {'connected': True, 'image': shot['image'], 'mime': shot['mime']}
 
     def chat(self, sid, text):
