@@ -1,0 +1,286 @@
+// Screen 01: main agent workspace (history, live/historical/compare view, chat, timeline) with the inspector panel (screen 02).
+import { h, mount, clear } from '../dom.js';
+import { icon } from '../icons.js';
+import { get, post } from '../api.js';
+import { setTop } from '../shell.js';
+import { go, setQuery } from '../router.js';
+import { chip, reversibility, checkpointTag, button, iconButton, segmented, kbd, emptyState, notConnected, timeline, nowIndex, diffRows } from '../components.js';
+import { inspector } from './inspector.js';
+
+const pad = n => String(n).padStart(2, '0');
+const MODES = [{ key: 'live', label: 'Live browser', icon: 'radio' }, { key: 'hist', label: 'Historical state', icon: 'history' }, { key: 'cmp', label: 'Compare', icon: 'columns-2' }];
+
+function statusGlyph(effect) {
+  if (effect.status === 'not_completed') return ['circle-x', 'var(--bad)'];
+  if (effect.status === 'awaiting_approval' || effect.status === 'held') return ['octagon-pause', 'var(--warn)'];
+  if (effect.status === 'pending') return ['loader-circle', 'var(--info)'];
+  if (effect.status === 'unknown') return ['circle-dashed', 'var(--tx-3)'];
+  if (effect.flagged) return ['circle-alert', 'var(--warn)'];
+  return ['circle-check', 'var(--tx-2)'];
+}
+
+const queued = e => !e.time && ['awaiting_approval', 'held', 'pending', 'unknown'].includes(e.status);
+
+export async function workspaceScreen({ params, query }) {
+  const id = params.id;
+  const S = { data: await get('/api/ui/session', { id }), mode: 'live', selected: query.a || null, detail: null, tab: 'overview', checked: new Set(), filter: '', type: '',
+    suggestion: null, chatBusy: false, frameTimer: null, pollTimer: null, frame: null, lastJson: '' };
+  S.lastJson = JSON.stringify(S.data);
+  if (!S.data.effects.some(e => e.id === S.selected)) S.selected = null;
+
+  const effects = () => S.data.effects;
+  const indexOf = eid => effects().findIndex(e => e.id === eid);
+  const demo = () => S.data.title.startsWith('[Demo]');
+  const ckptBefore = index => S.data.checkpoints.filter(c => c.position <= index + 1).pop() || null;
+  const path = (suffix, q) => '/s/' + id + suffix + (q ? '?' + new URLSearchParams(q).toString() : '');
+
+  // ---- left: execution history -------------------------------------------------------------------------------
+  const types = () => [...new Set(effects().map(e => e.tool))].sort();
+  const filter = h('input', { type: 'search', placeholder: 'Filter actions', 'aria-label': 'Filter actions', on: { input: e => { S.filter = e.target.value.toLowerCase(); renderRows(); } } });
+  const typeSelect = h('select', { class: 'type-select', 'aria-label': 'Filter by type', on: { change: e => { S.type = e.target.value; renderRows(); } } });
+  const list = h('div', { class: 'hist-list', role: 'list' });
+  const countLabel = h('span', null);
+  const selectiveButton = button('Selective rollback…', { size: 'sm', onClick: () => {
+    const ids = S.checked.size ? [...S.checked] : (S.selected ? [S.selected] : []);
+    go(path('/selective', ids.length ? { effects: ids.join(',') } : null));
+  } });
+
+  function renderTypes() {
+    const keep = S.type;
+    mount(typeSelect, h('option', { value: '' }, 'All types'), types().map(t => h('option', { value: t, selected: t === keep }, t)));
+    typeSelect.value = keep;
+  }
+
+  function row(e, i) {
+    const [glyph, color] = statusGlyph(e);
+    const checked = S.checked.has(e.id);
+    const el = h('button', { type: 'button', role: 'listitem', class: ['act-row', S.selected === e.id && 'sel'], 'data-effect': e.id, on: {
+      click: ev => {
+        if (ev.shiftKey) { checked ? S.checked.delete(e.id) : S.checked.add(e.id); renderRows(); return; }
+        select(e.id);
+      } } },
+    S.checked.size ? h('span', { class: ['act-check', checked && 'on'] }, checked ? icon('check', 11) : null) : null,
+    h('span', { class: 'act-ico' }, icon(glyph, 15, color)),
+    h('span', { class: 'act-main' },
+      h('span', { class: 'act-line' }, h('span', { class: 'act-title', title: e.description }, e.description),
+        h('span', { class: 'act-hover' },
+          iconButton('scan-search', { box: 22, size: 13, outline: true, title: 'Inspect', onClick: ev => { ev.stopPropagation(); select(e.id); } }),
+          iconButton('undo-2', { box: 22, size: 13, outline: true, title: 'Preview rollback', onClick: ev => { ev.stopPropagation(); go(path('/rollback', { effects: e.id })); } })),
+        h('span', { class: 'act-time' }, queued(e) ? 'queued' : e.time)),
+      h('span', { class: 'act-meta' }, h('span', null, '#' + pad(i + 1)), h('span', { class: 'tool' }, e.tool), reversibility(e.reversibility), e.checkpoint ? checkpointTag(e.checkpoint) : null)));
+    return el;
+  }
+
+  function renderRows() {
+    const rows = effects().map((e, i) => ({ e, i })).filter(({ e }) => (!S.type || e.tool === S.type)
+      && (!S.filter || (e.description + ' ' + e.tool).toLowerCase().includes(S.filter)));
+    mount(list, rows.length ? rows.map(({ e, i }) => row(e, i)) : emptyState(effects().length ? 'No actions match the filter.' : 'The agent has not done anything yet.'));
+    countLabel.textContent = String(effects().length);
+    selectiveButton.title = S.checked.size ? S.checked.size + ' selected' : 'Shift-click actions to select several';
+  }
+
+  const history = h('aside', { class: 'hist', 'aria-label': 'Execution history' },
+    h('div', { class: 'hist-head' }, h('div', { class: 't' }, 'Execution history', countLabel), h('div', { style: 'display:flex;gap:2px' }, iconButton('list-filter', { box: 26, size: 14, title: 'Focus filter', onClick: () => filter.focus() }))),
+    h('div', { class: 'hist-filter' }, h('label', { class: 'search-box' }, icon('search', 13), filter), typeSelect),
+    list,
+    h('div', { class: 'hist-foot' }, h('div', { class: 'hint' }, kbd('Shift'), h('span', null, 'click to select several')), selectiveButton));
+
+  // ---- centre: toolbar, stage, chat, timeline --------------------------------------------------------------------
+  const modeSlot = h('div');
+  const stateSlot = h('div', { class: 'ws-status' });
+  const stage = h('div', { class: 'ws-stage' });
+  const stageBody = h('div', { style: 'flex:1;min-height:0;display:flex;flex-direction:column' });
+  const chatSlot = h('div', { class: 'chat' });
+  const tlSlot = h('div', { class: 'tl-wrap' });
+  const inspectorSlot = h('div', { style: 'display:contents' });
+
+  async function control(kind) {
+    try { await post('/api/ui/session/' + kind, { session: id }); await refresh(true); } catch (e) { window.alert(e.message); }
+  }
+
+  function renderToolbar() {
+    const { control: c, status } = S.data;
+    const now = nowIndex(effects());
+    const at = effects()[now];
+    let text = null;
+    if (c.state === 'paused') text = [icon('pause', 14, 'var(--warn)'), h('span', null, 'Agent paused at step ' + (now + 1))];
+    else if (c.state === 'stopped') text = [icon('square', 13, 'var(--bad)'), h('span', null, 'Agent stopped')];
+    else if (status === 'recovering') text = [icon('loader-circle', 14, 'var(--info)'), h('span', null, 'Agent paused · recovery running')];
+    else if (status === 'awaiting review') text = [icon('triangle-alert', 14, 'var(--warn)'), h('span', null, 'Recovery needs review')];
+    else if (at) text = [icon('circle-check', 14, 'var(--ok)'), h('span', null, `Step ${now + 1} · ${at.description}`)];
+    const running = c.state === 'running';
+    mount(stateSlot, h('div', { class: 'agent-state' }, text),
+      h('span', { class: 'tb-sep' }),
+      h('div', { class: 'ctl' },
+        button(running ? 'Pause' : 'Resume', { size: 'sm', icon: running ? 'pause' : 'play', onClick: () => control(running ? 'pause' : 'resume') }),
+        button('Stop', { size: 'sm', icon: 'square', disabled: c.state === 'stopped', onClick: () => control('stop') })));
+    mount(modeSlot, segmented(MODES, S.mode, setMode));
+    setTop({ title: S.data.title, status: S.data.status, mode: demo() ? 'Recorded demo' : null, branch: 'main', branches: S.data.branches.length, sessionId: id });
+  }
+
+  const toolbar = h('div', { class: 'ws-toolbar' }, modeSlot, stateSlot);
+
+  function browserFrame({ hist, banner, url, rest, chipEl, body, dark }) {
+    return h('div', { class: ['browser', hist && 'hist'] },
+      banner || null,
+      h('div', { class: 'chrome' },
+        h('div', { class: 'nav' }, iconButton('arrow-left', { box: 24, size: 14, disabled: true }), iconButton('arrow-right', { box: 24, size: 14, disabled: true }), iconButton('rotate-cw', { box: 24, size: 13, disabled: true })),
+        h('div', { class: 'url' }, icon(hist ? 'history' : 'lock', 12, hist ? 'var(--info)' : null), h('span', null, url, h('span', { class: 'rest' }, rest || '')), h('span', { class: 'grow' }), chipEl),
+        h('div', { class: 'vm' }, h('span', null, 'Maritime VM'))),
+      h('div', { class: ['viewport', dark && 'dark'] }, body));
+  }
+
+  function reconstruction() {
+    const index = S.selected ? indexOf(S.selected) : -1;
+    if (index < 0 || !S.detail) return h('div', { class: 'viewport dark', style: 'flex:1' }, emptyState('Select an action in the execution history to see its state before and after.'));
+    const d = S.detail, e = effects()[index];
+    const rows = diffRows(d.before, d.after);
+    const resource = (d.raw.resources || [])[0] || '';
+    let host = '', rest = '';
+    try { const u = new URL(resource); host = u.host; rest = u.pathname; } catch (_) { host = 'recorded state'; }
+    const col = (title, values, mark) => h('div', { class: 'recon-col' }, h('h3', null, title),
+      rows.length ? rows.map(r => h('div', { class: ['recon-field', mark && r.tone !== 'neutral' && 'changed'] }, h('span', null, r.field), h('span', null, String(values(r) ?? '—')))) : h('span', { style: 'color:#6b7280' }, 'No state recorded.'));
+    return browserFrame({ hist: true, url: host, rest, chipEl: chip('snapshot', 'info'),
+      banner: h('div', { class: 'snap-banner' }, icon('history', 13, 'var(--info)'), h('strong', null, `Historical snapshot · after #${pad(index + 1)}${e.time ? ' · ' + e.time : ''}`),
+        h('span', null, 'Read-only reconstruction — not the live site. Interactions are disabled.')),
+      body: h('div', { class: 'recon' }, h('h2', null, d.what), h('div', { class: 'sub' }, 'Recorded state around this action'),
+        h('div', { class: 'recon-cols' }, col('Before', r => r.before, false), col('After', r => r.after, true))) });
+  }
+
+  function comparePane() {
+    const names = S.data.branches.map(b => b.name);
+    const a = h('select', { 'aria-label': 'First branch' }, names.map(n => h('option', { value: n }, n)));
+    const b = h('select', { 'aria-label': 'Second branch' }, names.map((n, i) => h('option', { value: n, selected: i === Math.min(1, names.length - 1) }, n)));
+    if (names.length > 1) b.value = names[1];
+    return h('div', { class: 'browser', style: 'align-items:center;justify-content:center' }, names.length < 2 ? emptyState('Create a branch to compare it with main.', 'git-branch')
+      : h('div', { class: 'cmp-pick' }, h('strong', { class: 'strong' }, 'Compare two branches'), h('label', null, 'From', a), h('label', null, 'To', b),
+        button('Compare branches', { kind: 'primary', icon: 'columns-2', onClick: () => { if (a.value === b.value) return; go(path('/compare/' + encodeURIComponent(a.value) + '/' + encodeURIComponent(b.value))); } })));
+  }
+
+  async function pollFrame() {
+    if (S.mode !== 'live' || document.hidden) return;
+    try { S.frame = await get('/api/ui/live/frame', { id }); } catch (e) { S.frame = { connected: false, reason: e.message }; }
+    if (S.mode === 'live') renderStage();
+  }
+
+  function livePane() {
+    const f = S.frame;
+    if (!f) return h('div', { class: 'browser' }, h('div', { class: 'not-connected' }, icon('loader-circle', 18), h('span', null, 'Connecting…')));
+    if (!f.connected) return h('div', { class: 'browser' }, notConnected(f.reason));
+    const img = h('img', { alt: 'Live view of the agent computer', src: 'data:' + f.mime + ';base64,' + f.image });
+    return browserFrame({ url: 'live view', chipEl: chip('live', 'ok', 'radio'), body: img });
+  }
+
+  function renderStage() {
+    mount(stageBody, S.mode === 'live' ? livePane() : S.mode === 'hist' ? reconstruction() : comparePane());
+  }
+
+  function setMode(mode) {
+    S.mode = mode;
+    renderToolbar();
+    renderStage();
+    if (mode === 'live') pollFrame();
+  }
+
+  // chat
+  const input = h('input', { type: 'text', placeholder: 'Tell the agent what to do next — e.g. “keep paper at 10 boxes, then check out”', 'aria-label': 'Instruction for the agent',
+    on: { keydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } } } });
+  const sendButton = h('button', { type: 'button', class: 'send', title: 'Send (Enter)', 'aria-label': 'Send instruction', on: { click: () => send() } }, icon('arrow-up', 14));
+
+  async function send() {
+    const text = input.value.trim();
+    if (!text || S.chatBusy) return;
+    S.chatBusy = true; sendButton.disabled = true;
+    try {
+      const out = await post('/api/ui/chat', { session: id, text });
+      input.value = '';
+      S.suggestion = out.suggestion && out.suggestion.action ? out.suggestion : null;
+      await refresh(true);
+    } catch (e) { S.chatError = e.message; renderChat(); }
+    S.chatBusy = false; sendButton.disabled = false;
+  }
+
+  async function approve() {
+    const s = S.suggestion;
+    try {
+      const doc = await get('/api/session', { id });
+      const res = doc.document.resources;
+      const computer = ((res.computer || {}).state || {}).id || (((res.agent || {}).state) || {}).computer;
+      if (!computer) throw new Error('No computer is attached to this session');
+      await post('/api/live/action', { session: id, computer, action: s.action, description: s.explanation || 'Approved suggestion' });
+      S.suggestion = null; S.chatError = null;
+      await refresh(true);
+    } catch (e) { S.chatError = e.message; renderChat(); }
+  }
+
+  function renderChat() {
+    const log = S.data.chat.slice(-4);
+    mount(chatSlot,
+      log.length ? h('div', { class: 'chat-log' }, log.map(m => h('div', { class: 'chat-msg' }, h('span', { class: 'who' }, m.role === 'user' ? 'You' : 'Agent'), h('span', null, m.text)))) : null,
+      S.suggestion ? h('div', { class: 'suggest' }, icon('sparkles', 14, 'var(--info)'), h('span', { class: 'grow' }, S.suggestion.explanation || 'The agent suggests one action.'),
+        button('Approve', { size: 'sm', kind: 'primary', onClick: approve }), button('Dismiss', { size: 'sm', onClick: () => { S.suggestion = null; renderChat(); } })) : null,
+      S.chatError ? h('div', { class: 'inline-error' }, S.chatError) : null,
+      h('div', { class: 'instruct' }, icon('sparkles', 14), input, kbd('↵'), sendButton));
+  }
+
+  function renderTimeline() {
+    mount(tlSlot, timeline(S.data.checkpoints, effects(), S.data.branches, null, { selected: S.selected, onSelect: e => select(e.id),
+      onCheckpoint: cp => go(path('/rollback', { checkpoint: cp.id })), onBranch: () => go(path('/branches')) }));
+  }
+
+  // ---- inspector -----------------------------------------------------------------------------------------------
+  function renderInspector() {
+    const index = S.selected ? indexOf(S.selected) : -1;
+    if (index < 0 || !S.detail) { clear(inspectorSlot); return; }
+    const e = effects()[index];
+    const cp = ckptBefore(index);
+    const effectAtCheckpoint = cp ? effects()[Math.max(cp.position - 1, 0)] : null;
+    mount(inspectorSlot, inspector({ effects: effects(), index, detail: S.detail, tab: S.tab, setTab: t => { S.tab = t; renderInspector(); },
+      close: () => select(null), step: d => { const next = effects()[index + d]; if (next) select(next.id); }, checkpoint: cp,
+      nav: {
+        select: eid => select(eid),
+        rollback: () => go(path('/rollback', { effects: e.id })),
+        compare: () => { S.mode = 'hist'; renderToolbar(); renderStage(); },
+        checkpoint: () => { if (effectAtCheckpoint) { S.mode = 'hist'; select(effectAtCheckpoint.id); renderToolbar(); } },
+        rewind: () => cp && go(path('/rollback', { checkpoint: cp.id, branch: '1' })),
+        undo: () => go(path('/rollback', { effects: e.id, only: '1' })),
+      } }));
+  }
+
+  async function select(eid) {
+    S.selected = eid; S.detail = null; S.tab = 'overview';
+    setQuery({ a: eid });
+    renderRows(); renderTimeline();
+    if (!eid) { renderInspector(); if (S.mode === 'hist') renderStage(); return; }
+    try { S.detail = await get('/api/ui/action', { id, effect: eid }); } catch (e) { S.detail = null; }
+    if (S.selected !== eid) return;   // another action was chosen meanwhile
+    renderInspector();
+    if (S.mode === 'hist') renderStage();
+    const row = list.querySelector(`[data-effect="${eid}"]`);
+    if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
+  }
+
+  async function refresh(force = false) {
+    let next;
+    try { next = await get('/api/ui/session', { id }); } catch (_) { return; }
+    const json = JSON.stringify(next);
+    if (!force && json === S.lastJson) return;
+    S.lastJson = json; S.data = next;
+    renderTypes(); renderRows(); renderToolbar(); renderChat(); renderTimeline();
+  }
+
+  const onKey = e => {
+    if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
+    if (e.key === 'Escape' && S.selected) select(null);
+  };
+  document.addEventListener('keydown', onKey);
+
+  renderTypes(); renderRows(); renderToolbar(); renderStage(); renderChat(); renderTimeline();
+  const screen = h('div', { class: 'ws' }, history, h('div', { class: 'ws-main' }, toolbar, h('div', { class: 'ws-stage' }, stageBody, chatSlot), tlSlot), inspectorSlot);
+  S.pollTimer = setInterval(() => { if (!document.hidden) refresh(); }, 3000);
+  S.frameTimer = setInterval(pollFrame, 2000);
+  screen.cleanup = () => { clearInterval(S.pollTimer); clearInterval(S.frameTimer); document.removeEventListener('keydown', onKey); };
+  pollFrame();
+  if (S.selected) select(S.selected);
+  return screen;
+}

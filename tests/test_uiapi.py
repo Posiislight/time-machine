@@ -208,6 +208,7 @@ class UiApiTests(unittest.TestCase):
         self.assertEqual([e['seq'] for e in detail['effects']], [1, 2])
         self.assertEqual(detail['effects'][0]['tool'], 'set_qty')
         self.assertEqual(detail['effects'][0]['checkpoint'], 'C1')
+        self.assertEqual(detail['effects'][0]['time'], '')   # only recorded demo effects carry a clock time
         self.assertEqual(detail['effects'][1]['reversibility'], 'irreversible')
         self.assertEqual(detail['checkpoints'][0]['ordinal'], 1)
         self.assertEqual(detail['control']['state'], 'running')

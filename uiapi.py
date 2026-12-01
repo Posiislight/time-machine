@@ -104,6 +104,7 @@ class UiApi:
         tag = {m['position']: f"C{m['ordinal']}" for m in reversed(marks)}
         effects = [{'id': e['id'], 'seq': e['seq'], 'tool': e.get('tool') or e['kind'], 'description': e['detail'],
                     'reversibility': undo_rules.classify(e), 'status': e['status'], 'checkpoint': tag.get(i + 1),
+                    'time': (e.get('response') or {}).get('demo_time') or '',
                     'flagged': e['status'] in ('not_completed', 'unknown', 'awaiting_approval')
                     or undo_rules.classify(e) == 'irreversible'}
                    for i, e in enumerate(state['effects'])]
