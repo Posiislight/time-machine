@@ -1,0 +1,801 @@
+[
+ {
+  "id": "shopping",
+  "title": "Shopping agent",
+  "subtitle": "The agent changed the wrong cart quantity. Find the mistake and reverse it.",
+  "session_title": "Restock Q4 office supplies",
+  "steps": [
+   "Spot the 10 → 100 quantity change",
+   "Preview the rollback",
+   "Verify the cart matches checkpoint C2"
+  ],
+  "reversibility": "Reversible",
+  "minutes": 3,
+  "timeline": [
+   {
+    "kind": "checkpoint",
+    "lane": 0
+   },
+   {
+    "kind": "action",
+    "lane": 0
+   },
+   {
+    "kind": "checkpoint",
+    "lane": 0
+   },
+   {
+    "kind": "failed",
+    "lane": 0
+   }
+  ],
+  "effects": [
+   {
+    "tool": "navigate",
+    "title": "Open northwind-supply.com",
+    "kind": "external",
+    "status": "completed",
+    "category": "read",
+    "source": "page",
+    "changed": {},
+    "before": {},
+    "after": {},
+    "inverse": null,
+    "at": "09:41:02",
+    "seconds": 1.4,
+    "resources": [
+     "https://northwind-supply.com/"
+    ]
+   },
+   {
+    "tool": "input.search",
+    "title": "Search “A4 copy paper 80gsm”",
+    "kind": "external",
+    "status": "completed",
+    "category": "read",
+    "source": "page",
+    "changed": {},
+    "before": {},
+    "after": {},
+    "inverse": null,
+    "at": "09:41:09",
+    "seconds": 0.9,
+    "resources": [
+     "https://northwind-supply.com/search"
+    ]
+   },
+   {
+    "tool": "cart.add",
+    "title": "Add A4 Copy Paper (box of 5 reams) × 10",
+    "kind": "change",
+    "status": "completed",
+    "category": "create",
+    "source": "store",
+    "changed": {
+     "Paper qty": "state",
+     "Line total": "state"
+    },
+    "before": {
+     "Paper qty": "0",
+     "Line total": "$0.00"
+    },
+    "after": {
+     "Paper qty": "10",
+     "Line total": "$289.90"
+    },
+    "inverse": "restore",
+    "at": "09:41:20",
+    "seconds": 1.0,
+    "resources": [
+     "https://northwind-supply.com/cart"
+    ],
+    "verify": [
+     {
+      "key": "Paper qty",
+      "expected": "10",
+      "actual": "10",
+      "ok": true
+     }
+    ],
+    "args": {
+     "sku": "NW-PA4-80",
+     "qty": 10
+    }
+   },
+   {
+    "tool": "cart.add",
+    "title": "Add HP 26A toner cartridge × 2",
+    "kind": "change",
+    "status": "completed",
+    "category": "create",
+    "source": "store",
+    "changed": {
+     "Toner qty": "state"
+    },
+    "before": {
+     "Toner qty": "0"
+    },
+    "after": {
+     "Toner qty": "2"
+    },
+    "inverse": "restore",
+    "at": "09:41:34",
+    "seconds": 1.0,
+    "resources": [
+     "https://northwind-supply.com/cart"
+    ],
+    "args": {
+     "sku": "HP-CF226A",
+     "qty": 2
+    }
+   },
+   {
+    "tool": "cart.coupon",
+    "title": "Apply coupon OFFICE15",
+    "kind": "change",
+    "status": "completed",
+    "category": "update",
+    "source": "store",
+    "changed": {
+     "Coupon": "state"
+    },
+    "before": {
+     "Coupon": "none"
+    },
+    "after": {
+     "Coupon": "OFFICE15"
+    },
+    "inverse": "restore",
+    "at": "09:41:51",
+    "seconds": 1.0,
+    "resources": [
+     "https://northwind-supply.com/cart"
+    ],
+    "args": {
+     "code": "OFFICE15"
+    }
+   },
+   {
+    "tool": "cart.remove",
+    "title": "Remove “Ergonomic mesh chair”",
+    "kind": "change",
+    "status": "completed",
+    "category": "delete",
+    "source": "store",
+    "changed": {
+     "Saved for later": "state"
+    },
+    "before": {
+     "Saved for later": "0"
+    },
+    "after": {
+     "Saved for later": "1"
+    },
+    "inverse": "restore",
+    "at": "09:42:07",
+    "seconds": 1.0,
+    "resources": [
+     "https://northwind-supply.com/cart"
+    ],
+    "args": {
+     "sku": "CH-ERGO-1"
+    }
+   },
+   {
+    "tool": "cart.update",
+    "title": "Change paper quantity 10 → 100",
+    "kind": "change",
+    "status": "completed",
+    "category": "update",
+    "source": "store",
+    "changed": {
+     "Paper qty": "state",
+     "Line total": "state",
+     "Cart total": "state"
+    },
+    "before": {
+     "Paper qty": "10",
+     "Line total": "$289.90",
+     "Cart total": "$454.65"
+    },
+    "after": {
+     "Paper qty": "100",
+     "Line total": "$2,899.00",
+     "Cart total": "$2,672.38"
+    },
+    "inverse": "restore",
+    "at": "09:42:18",
+    "seconds": 1.2,
+    "resources": [
+     "https://northwind-supply.com/cart"
+    ],
+    "verify": [
+     {
+      "key": "DOM qty field",
+      "expected": "100",
+      "actual": "100",
+      "ok": true
+     },
+     {
+      "key": "API qty",
+      "expected": "100",
+      "actual": "100",
+      "ok": true
+     }
+    ],
+    "args": {
+     "item": 8812,
+     "qty": 100
+    }
+   },
+   {
+    "tool": "form.submit",
+    "title": "Set delivery address to Warehouse B",
+    "kind": "change",
+    "status": "completed",
+    "category": "update",
+    "source": "page",
+    "changed": {
+     "Deliver to": "state"
+    },
+    "before": {
+     "Deliver to": "Head office"
+    },
+    "after": {
+     "Deliver to": "Warehouse B"
+    },
+    "inverse": "restore_conditional",
+    "at": "09:42:30",
+    "seconds": 1.6,
+    "resources": [
+     "https://northwind-supply.com/cart"
+    ]
+   },
+   {
+    "tool": "cart.shipping",
+    "title": "Select next-day shipping (+$24.00)",
+    "kind": "change",
+    "status": "completed",
+    "category": "update",
+    "source": "store",
+    "changed": {
+     "Shipping": "state",
+     "Cart total": "state"
+    },
+    "before": {
+     "Shipping": "Standard · $0.00",
+     "Cart total": "$2,672.38"
+    },
+    "after": {
+     "Shipping": "Next-day · $24.00",
+     "Cart total": "$2,696.38"
+    },
+    "inverse": "restore",
+    "at": "09:42:44",
+    "seconds": 1.0,
+    "resources": [
+     "https://northwind-supply.com/cart"
+    ]
+   },
+   {
+    "tool": "payment.verify",
+    "title": "Validate corporate card",
+    "kind": "external",
+    "status": "not_completed",
+    "category": "read",
+    "source": "page",
+    "changed": {},
+    "before": {},
+    "after": {},
+    "inverse": null,
+    "at": "09:42:58",
+    "seconds": 2.1,
+    "resources": [
+     "https://northwind-supply.com/checkout"
+    ]
+   },
+   {
+    "tool": "navigate",
+    "title": "Proceed to checkout",
+    "kind": "change",
+    "status": "completed",
+    "category": "update",
+    "source": "store",
+    "changed": {
+     "Checkout step": "state",
+     "Cart total": "state"
+    },
+    "before": {
+     "Checkout step": "Cart"
+    },
+    "after": {
+     "Checkout step": "Checkout",
+     "Cart total": "$2,696.38"
+    },
+    "inverse": "restore",
+    "at": "09:43:05",
+    "seconds": 1.0,
+    "resources": [
+     "https://northwind-supply.com/checkout"
+    ]
+   },
+   {
+    "tool": "order.submit",
+    "title": "Place order",
+    "kind": "payment",
+    "status": "awaiting_approval",
+    "category": "financial",
+    "source": null,
+    "changed": {
+     "Order": "state"
+    },
+    "before": {
+     "Order": "none"
+    },
+    "after": {
+     "Order": "placed"
+    },
+    "inverse": null,
+    "at": "queued",
+    "seconds": 0,
+    "resources": [
+     "https://northwind-supply.com/checkout"
+    ]
+   }
+  ],
+  "checkpoints": [
+   {
+    "label": "Paper added to cart",
+    "after": 3
+   },
+   {
+    "label": "Coupon applied",
+    "after": 5
+   },
+   {
+    "label": "Shipping selected",
+    "after": 9
+   }
+  ],
+  "branches": [
+   {
+    "name": "fix-paper-qty",
+    "checkpoint": 2,
+    "status": "draft",
+    "mode": "only",
+    "prompt": "Keep paper at 10 boxes, then check out."
+   },
+   {
+    "name": "attempt-1",
+    "checkpoint": 1,
+    "status": "historical",
+    "mode": "only",
+    "prompt": "Abandoned after the coupon was rejected."
+   }
+  ]
+ },
+ {
+  "id": "workplace",
+  "title": "Workplace agent",
+  "subtitle": "The agent edited project records. Undo only the bad ticket changes and keep the rest.",
+  "session_title": "Triage Q4 launch board",
+  "steps": [
+   "Select the wrong owner changes",
+   "See which later edits depend on them",
+   "Reverse just those, verify the board"
+  ],
+  "reversibility": "Selective",
+  "minutes": 3,
+  "timeline": [
+   {
+    "kind": "action",
+    "lane": 0
+   },
+   {
+    "kind": "checkpoint",
+    "lane": 0
+   },
+   {
+    "kind": "action",
+    "lane": 1
+   },
+   {
+    "kind": "action",
+    "lane": 1
+   }
+  ],
+  "effects": [
+   {
+    "tool": "navigate",
+    "title": "Open the Q4 launch board",
+    "kind": "external",
+    "status": "completed",
+    "category": "read",
+    "source": "page",
+    "changed": {},
+    "before": {},
+    "after": {},
+    "inverse": null,
+    "at": "10:12:01",
+    "seconds": 1.1,
+    "resources": [
+     "https://tracker.acme-projects.com/board/q4-launch"
+    ]
+   },
+   {
+    "tool": "ticket.create",
+    "title": "Create ticket PRJ-120 “Update pricing page”",
+    "kind": "change",
+    "status": "completed",
+    "category": "create",
+    "source": "sheets",
+    "changed": {
+     "PRJ-120": "state"
+    },
+    "before": {
+     "PRJ-120": "none"
+    },
+    "after": {
+     "PRJ-120": "open"
+    },
+    "inverse": "restore",
+    "at": "10:12:20",
+    "seconds": 1.0,
+    "resources": [
+     "https://tracker.acme-projects.com/board/q4-launch"
+    ]
+   },
+   {
+    "tool": "ticket.assign",
+    "title": "Reassign PRJ-114 to Sam Okafor",
+    "kind": "change",
+    "status": "completed",
+    "category": "update",
+    "source": "sheets",
+    "changed": {
+     "PRJ-114 owner": "state"
+    },
+    "before": {
+     "PRJ-114 owner": "Maya Chen"
+    },
+    "after": {
+     "PRJ-114 owner": "Sam Okafor"
+    },
+    "inverse": "restore",
+    "at": "10:12:41",
+    "seconds": 1.0,
+    "resources": [
+     "https://tracker.acme-projects.com/board/q4-launch"
+    ]
+   },
+   {
+    "tool": "ticket.assign",
+    "title": "Reassign PRJ-115 to Sam Okafor",
+    "kind": "change",
+    "status": "completed",
+    "category": "update",
+    "source": "sheets",
+    "changed": {
+     "PRJ-115 owner": "state"
+    },
+    "before": {
+     "PRJ-115 owner": "Priya Nair"
+    },
+    "after": {
+     "PRJ-115 owner": "Sam Okafor"
+    },
+    "inverse": "restore",
+    "at": "10:12:58",
+    "seconds": 1.0,
+    "resources": [
+     "https://tracker.acme-projects.com/board/q4-launch"
+    ]
+   },
+   {
+    "tool": "ticket.update",
+    "title": "Set PRJ-114 due date to Fri 12 Dec",
+    "kind": "change",
+    "status": "completed",
+    "category": "update",
+    "source": "sheets",
+    "changed": {
+     "PRJ-114 due": "state",
+     "PRJ-114 owner": "state"
+    },
+    "before": {
+     "PRJ-114 due": "Wed 10 Dec",
+     "PRJ-114 owner": "Sam Okafor"
+    },
+    "after": {
+     "PRJ-114 due": "Fri 12 Dec",
+     "PRJ-114 owner": "Sam Okafor"
+    },
+    "inverse": "restore",
+    "at": "10:13:15",
+    "seconds": 1.0,
+    "resources": [
+     "https://tracker.acme-projects.com/board/q4-launch"
+    ]
+   },
+   {
+    "tool": "ticket.move",
+    "title": "Move PRJ-116 to In review",
+    "kind": "change",
+    "status": "completed",
+    "category": "update",
+    "source": "sheets",
+    "changed": {
+     "PRJ-116 status": "state"
+    },
+    "before": {
+     "PRJ-116 status": "In progress"
+    },
+    "after": {
+     "PRJ-116 status": "In review"
+    },
+    "inverse": "restore",
+    "at": "10:13:32",
+    "seconds": 1.0,
+    "resources": [
+     "https://tracker.acme-projects.com/board/q4-launch"
+    ]
+   },
+   {
+    "tool": "ticket.update",
+    "title": "Set PRJ-115 status to In progress",
+    "kind": "change",
+    "status": "completed",
+    "category": "update",
+    "source": "sheets",
+    "changed": {
+     "PRJ-115 status": "state",
+     "PRJ-115 owner": "state"
+    },
+    "before": {
+     "PRJ-115 status": "Backlog",
+     "PRJ-115 owner": "Sam Okafor"
+    },
+    "after": {
+     "PRJ-115 status": "In progress",
+     "PRJ-115 owner": "Sam Okafor"
+    },
+    "inverse": "restore",
+    "at": "10:13:50",
+    "seconds": 1.0,
+    "resources": [
+     "https://tracker.acme-projects.com/board/q4-launch"
+    ]
+   },
+   {
+    "tool": "ticket.archive",
+    "title": "Archive PRJ-090",
+    "kind": "change",
+    "status": "completed",
+    "category": "delete",
+    "source": "sheets",
+    "changed": {
+     "PRJ-090 archived": "state"
+    },
+    "before": {
+     "PRJ-090 archived": "no"
+    },
+    "after": {
+     "PRJ-090 archived": "yes"
+    },
+    "inverse": "restore",
+    "at": "10:14:06",
+    "seconds": 1.0,
+    "resources": [
+     "https://tracker.acme-projects.com/board/q4-launch"
+    ]
+   },
+   {
+    "tool": "board.totals",
+    "title": "Verify board totals",
+    "kind": "external",
+    "status": "completed",
+    "category": "read",
+    "source": "page",
+    "changed": {},
+    "before": {},
+    "after": {},
+    "inverse": null,
+    "at": "10:14:21",
+    "seconds": 0.9,
+    "resources": [
+     "https://tracker.acme-projects.com/board/q4-launch"
+    ]
+   }
+  ],
+  "checkpoints": [
+   {
+    "label": "Before reassigning",
+    "after": 2
+   },
+   {
+    "label": "After due dates",
+    "after": 5
+   }
+  ],
+  "branches": [
+   {
+    "name": "restore-owners",
+    "checkpoint": 1,
+    "status": "draft",
+    "mode": "only",
+    "prompt": "Keep the original ticket owners, then continue triage."
+   }
+  ]
+ },
+ {
+  "id": "irreversible",
+  "title": "Irreversible action",
+  "subtitle": "The agent sent an email and placed an order. See what can’t be undone and what can be compensated.",
+  "session_title": "Confirm the supplier order",
+  "steps": [
+   "Review what already left the system",
+   "Understand why it can’t be reversed",
+   "Approve a compensating action"
+  ],
+  "reversibility": "Irreversible",
+  "minutes": 3,
+  "timeline": [
+   {
+    "kind": "checkpoint",
+    "lane": 0
+   },
+   {
+    "kind": "action",
+    "lane": 0
+   },
+   {
+    "kind": "irreversible",
+    "lane": 0
+   },
+   {
+    "kind": "irreversible",
+    "lane": 0
+   }
+  ],
+  "effects": [
+   {
+    "tool": "navigate",
+    "title": "Open the inbox",
+    "kind": "external",
+    "status": "completed",
+    "category": "read",
+    "source": "page",
+    "changed": {},
+    "before": {},
+    "after": {},
+    "inverse": null,
+    "at": "14:02:10",
+    "seconds": 1.0,
+    "resources": [
+     "https://mail.acme-projects.com/inbox"
+    ]
+   },
+   {
+    "tool": "mail.draft",
+    "title": "Draft order confirmation to Northwind",
+    "kind": "change",
+    "status": "completed",
+    "category": "create",
+    "source": "gmail",
+    "changed": {
+     "Draft": "state"
+    },
+    "before": {
+     "Draft": "none"
+    },
+    "after": {
+     "Draft": "saved"
+    },
+    "inverse": "restore",
+    "at": "14:02:35",
+    "seconds": 1.0,
+    "resources": [
+     "https://mail.acme-projects.com/inbox"
+    ]
+   },
+   {
+    "tool": "mail.send",
+    "title": "Send “Order confirmation” to orders@northwind-supply.com",
+    "kind": "message",
+    "status": "completed",
+    "category": "send",
+    "source": null,
+    "changed": {
+     "Sent items": "append_only"
+    },
+    "before": {
+     "Sent items": "41"
+    },
+    "after": {
+     "Sent items": "42"
+    },
+    "inverse": null,
+    "at": "14:02:52",
+    "seconds": 1.8,
+    "resources": [
+     "https://mail.acme-projects.com/inbox"
+    ]
+   },
+   {
+    "tool": "cart.coupon",
+    "title": "Apply coupon OFFICE15",
+    "kind": "change",
+    "status": "completed",
+    "category": "update",
+    "source": "store",
+    "changed": {
+     "Coupon": "state"
+    },
+    "before": {
+     "Coupon": "none"
+    },
+    "after": {
+     "Coupon": "OFFICE15"
+    },
+    "inverse": "restore",
+    "at": "14:03:20",
+    "seconds": 1.0,
+    "resources": [
+     "https://northwind-supply.com/cart"
+    ]
+   },
+   {
+    "tool": "order.submit",
+    "title": "Place order #NW-48213 ($2,696.38)",
+    "kind": "payment",
+    "status": "completed",
+    "category": "financial",
+    "source": null,
+    "changed": {
+     "Order": "state"
+    },
+    "before": {
+     "Order": "none"
+    },
+    "after": {
+     "Order": "NW-48213 placed"
+    },
+    "inverse": null,
+    "at": "14:03:41",
+    "seconds": 2.4,
+    "resources": [
+     "https://northwind-supply.com/checkout"
+    ]
+   },
+   {
+    "tool": "navigate",
+    "title": "View order confirmation",
+    "kind": "external",
+    "status": "completed",
+    "category": "read",
+    "source": "page",
+    "changed": {},
+    "before": {},
+    "after": {},
+    "inverse": null,
+    "at": "14:03:55",
+    "seconds": 1.2,
+    "resources": [
+     "https://northwind-supply.com/orders/NW-48213"
+    ]
+   }
+  ],
+  "checkpoints": [
+   {
+    "label": "Before sending",
+    "after": 2
+   }
+  ],
+  "branches": [],
+  "compensation": {
+   "effect": 5,
+   "text": "Email orders@northwind-supply.com asking them to cancel order #NW-48213 and refund the card.",
+   "expected": "Order #NW-48213 shows as cancelled and a refund is issued"
+  }
+ }
+]

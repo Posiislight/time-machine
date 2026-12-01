@@ -5,6 +5,7 @@ import os
 import threading
 from urllib.parse import urlparse
 
+import demo
 import undo as undo_rules
 from live import Live
 
@@ -251,3 +252,10 @@ class UiApi:
     def compensation_verify(self, cid, result):
         self.rt['compensations'].verify(cid, result)
         return {'status': self.rt['compensations'].get(cid)['status']}
+
+    # -- demonstration mode --------------------------------------------------------------
+    def demo_scenarios(self):
+        return {'scenarios': demo.summaries()}
+
+    def demo_play(self, scenario_id):
+        return {'id': demo.play(self.rt['sessions'], self.rt['branches'], scenario_id, self.rt.get('compensations'))}

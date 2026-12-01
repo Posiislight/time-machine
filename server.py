@@ -109,7 +109,8 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/ui/session':lambda:ui.session(sid),'/api/ui/action':lambda:ui.action(sid,one('effect')),
                         '/api/ui/progress':lambda:ui.progress(sid),'/api/ui/recovery/result':lambda:ui.recovery_result(sid),
                         '/api/ui/live/frame':lambda:ui.live_frame(sid),'/api/ui/branches':lambda:ui.branches(sid),
-                        '/api/ui/compare':lambda:ui.compare(sid,one('a'),one('b'))}
+                        '/api/ui/compare':lambda:ui.compare(sid,one('a'),one('b')),
+                        '/api/ui/demo/scenarios':lambda:ui.demo_scenarios()}
                 if u.path in routes: return self.send(200,routes[u.path]())
                 return self.send(404,{'error':'Not found'})
             name={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/classic':'classic.html','/classic.js':'classic.js','/classic.css':'classic.css'}.get(u.path)
@@ -140,7 +141,8 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/ui/compensation/propose':lambda:ui.compensation_propose(sid,b['effect'],b['text'],b.get('expected','')),
                         '/api/ui/compensation/approve':lambda:ui.compensation_approve(b['id'],b['approver'],b['decision']),
                         '/api/ui/compensation/execute':lambda:ui.compensation_execute(b['id']),
-                        '/api/ui/compensation/verify':lambda:ui.compensation_verify(b['id'],b['result'])}
+                        '/api/ui/compensation/verify':lambda:ui.compensation_verify(b['id'],b['result']),
+                        '/api/ui/demo/play':lambda:ui.demo_play(b['id'])}
                 if path in routes: return self.send(200,routes[path]())
                 return self.send(404,{'error':'Not found'})
             if path=='/api/settings':

@@ -64,6 +64,20 @@ class BranchTests(unittest.TestCase):
         shared = {effects[0]['id'], effects[1]['id']}
         self.assertFalse(shared & (set(out['only_a']) | set(out['only_b'])))
 
+    def test_ordinals_restart_for_each_session_and_status_can_be_set(self):
+        other = self.sessions.create('Other', RES)
+        self.sessions.effect(other, 'z1', 'external', 'completed', 'only one')
+        self.sessions.checkpoint(other, 'first')
+        self.assertEqual([c['ordinal'] for c in self.branches.checkpoints(other)], [1])
+        self.assertEqual(self.branches.checkpoints(other)[0]['position'], 1)
+        self.branches.create(self.sid, 'old', self.cp)
+        self.branches.set_status(self.sid, 'old', 'historical')
+        self.assertEqual(self.branches.list(self.sid)[1]['status'], 'historical')
+        with self.assertRaises(ValueError):
+            self.branches.set_status(self.sid, 'old', 'bogus')
+        with self.assertRaises(ValueError):
+            self.branches.set_status(self.sid, 'ghost', 'draft')
+
     def test_activate_main_and_unknown(self):
         self.branches.activate(self.sid, 'main')
         with self.assertRaises(ValueError):

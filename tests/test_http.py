@@ -91,6 +91,13 @@ class HTTPTests(unittest.TestCase):
             self.assertFalse(self.request('/api/ui/live/frame?id='+sid)[1]['connected'])
             self.assertEqual(self.request('/api/ui/branches?id='+sid)[1]['branches'][0]['name'],'main')
             self.assertEqual(self.request('/api/ui/nothing')[0],404)
+            status,scenarios=self.request('/api/ui/demo/scenarios')
+            self.assertEqual((status,len(scenarios['scenarios'])),(200,3))
+            self.assertEqual(self.request('/api/ui/demo/play',{'id':'shopping'},token=False)[0],403)
+            status,played=self.request('/api/ui/demo/play',{'id':'shopping'})
+            self.assertEqual(status,200)
+            self.assertEqual(len(self.request('/api/ui/session?id='+played['id'])[1]['effects']),12)
+            self.assertEqual(self.request('/api/ui/demo/play',{'id':'nope'})[0],400)
         finally:
             server.reset_runtime()
     def test_recovery_plan_and_run_routes(self):

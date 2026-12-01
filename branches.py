@@ -15,7 +15,6 @@ class Branches:
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS branches(id TEXT PRIMARY KEY, session TEXT, name TEXT, checkpoint TEXT, prompt TEXT, status TEXT, mode TEXT, created TEXT, activated_at INTEGER, UNIQUE(session, name));
                 CREATE TABLE IF NOT EXISTS branch_effects(branch TEXT, effect TEXT, PRIMARY KEY(branch, effect));
-                CREATE TABLE IF NOT EXISTS checkpoint_marks(checkpoint TEXT PRIMARY KEY, ordinal INTEGER, position INTEGER);
             ''')
 
     @staticmethod
@@ -30,18 +29,11 @@ class Branches:
         return out
 
     def checkpoints(self, sid):
+        """The session's checkpoints in order: C1, C2, ... (per session), each with its effect position."""
         state = self.sessions.state(sid)
-        positions, out = self._positions(state['events']), []
-        with self.store.db() as db:
-            for cp in state['checkpoints']:
-                mark = db.execute('SELECT * FROM checkpoint_marks WHERE checkpoint=?', (cp['id'],)).fetchone()
-                if not mark:
-                    ordinal = db.execute('SELECT COUNT(*) FROM checkpoint_marks').fetchone()[0] + 1
-                    position = positions.get(cp['id'], len(state['effects']))
-                    db.execute('INSERT INTO checkpoint_marks VALUES(?,?,?)', (cp['id'], ordinal, position))
-                    mark = {'ordinal': ordinal, 'position': position}
-                out.append({'id': cp['id'], 'label': cp['label'], 'ordinal': mark['ordinal'], 'position': mark['position']})
-        return out
+        positions = self._positions(state['events'])
+        return [{'id': cp['id'], 'label': cp['label'], 'ordinal': i + 1, 'position': positions.get(cp['id'], len(state['effects']))}
+                for i, cp in enumerate(state['checkpoints'])]
 
     def create(self, sid, name, checkpoint, prompt='', mode='only'):
         if not isinstance(name, str) or not NAME.match(name) or name == 'main':
@@ -69,6 +61,13 @@ class Branches:
             if name != 'main':
                 db.execute("UPDATE branches SET status='active', activated_at=? WHERE session=? AND name=?",
                            (len(self.sessions.effects(sid)), sid, name))
+
+    def set_status(self, sid, name, status):
+        if status not in ('draft', 'active', 'historical'):
+            raise ValueError('Status must be draft, active or historical')
+        with self.store.db() as db:
+            if not db.execute('UPDATE branches SET status=? WHERE session=? AND name=?', (status, sid, name)).rowcount:
+                raise ValueError('Branch not found')
 
     def assign_new_effects(self, sid):
         with self.store.db() as db:
