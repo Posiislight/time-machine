@@ -1,5 +1,5 @@
 // Component library. Every status pairs a glyph or shape with colour so it never relies on colour alone.
-import { h, s, clear } from './dom.js';
+import { h, s, clear, mount } from './dom.js';
 import { icon } from './icons.js';
 
 const TONES = ['ok', 'warn', 'bad', 'info', 'neutral'];
@@ -92,8 +92,9 @@ export function stateTable(rows) {
 }
 
 /** Pairs two flat objects into stateTable rows. */
-export function diffRows(before, after, rowTone = 'info') {
+export function diffRows(before, after, rowTone = 'info', order = null) {
   const keys = [...new Set([...Object.keys(before || {}), ...Object.keys(after || {})])];
+  if (order && order.length) keys.sort((a, b) => (order.indexOf(a) + 1 || 999) - (order.indexOf(b) + 1 || 999));
   return keys.map(k => {
     const a = (before || {})[k], b = (after || {})[k];
     return { field: k, before: a, after: b, tone: String(a) === String(b) ? 'neutral' : rowTone };
@@ -113,21 +114,39 @@ export function notConnected(reason) {
     h('strong', null, 'Not connected'), h('span', null, reason || 'No connection available'));
 }
 
-/** Modal dialog. actions: [{label, kind, onClick}] (onClick may return false to keep it open). Returns {close, el}. */
+/**
+ * Modal dialog. actions: [{label, kind, onClick, disabled}]; onClick may return false to keep it open, or 'quiet' to close without opts.onClose.
+ * opts: {width, head (element replacing the title row), foot (element on the left of the footer), tone ('danger'), flush (no body padding), onClose}.
+ * Returns {close(quiet), el, setActions(actions)}.
+ */
 export function modal(title, body, actions = [], opts = {}) {
   const previous = document.activeElement;
-  const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey); if (previous && previous.focus) previous.focus(); };
+  let closed = false;
+  const close = quiet => {
+    if (closed) return;
+    closed = true;
+    overlay.remove(); document.removeEventListener('keydown', onKey);
+    if (previous && previous.focus && document.contains(previous)) previous.focus();
+    if (!quiet && opts.onClose) opts.onClose();
+  };
   const onKey = e => { if (e.key === 'Escape') close(); };
-  const dialog = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title, style: { width: (opts.width || 520) + 'px' } },
-    h('div', { class: 'modal-head' }, h('span', { class: 'modal-title' }, title), iconButton('x', { box: 24, size: 14, title: 'Close', onClick: close })),
-    h('div', { class: 'modal-body' }, body),
-    actions.length ? h('div', { class: 'modal-foot' }, actions.map(a => button(a.label, { kind: a.kind || 'secondary', onClick: async () => { if ((await a.onClick?.()) !== false) close(); } }))) : null);
+  const foot = h('div', { class: 'modal-foot' });
+  const setActions = list => mount(foot, opts.foot ? h('div', { class: 'modal-foot-note' }, opts.foot) : null, h('span', { class: 'grow' }),
+    list.map(a => button(a.label, { kind: a.kind || 'secondary', disabled: !!a.disabled, icon: a.icon || null, onClick: async () => {
+      const result = await a.onClick?.();
+      if (result !== false) close(result === 'quiet');
+    } })));
+  const dialog = h('div', { class: ['modal', opts.tone && 'modal-' + opts.tone], role: 'dialog', 'aria-modal': 'true', 'aria-label': title, style: { width: (opts.width || 520) + 'px' } },
+    h('div', { class: 'modal-head' }, opts.head || h('span', { class: 'modal-title' }, title), iconButton('x', { box: 24, size: 14, title: 'Close', onClick: () => close() })),
+    h('div', { class: ['modal-body', opts.flush && 'flush'] }, body),
+    foot);
+  setActions(actions);
   const overlay = h('div', { class: 'scrim', on: { mousedown: e => { if (e.target === overlay) close(); } } }, dialog);
   document.body.appendChild(overlay);
   document.addEventListener('keydown', onKey);
-  const first = dialog.querySelector('button.btn-primary, button.btn');
+  const first = dialog.querySelector('.modal-foot button.btn-primary, .modal-foot button.btn');
   if (first) first.focus();
-  return { close, el: dialog };
+  return { close, el: dialog, setActions };
 }
 
 // ---- timeline ---------------------------------------------------------------------------------------------------

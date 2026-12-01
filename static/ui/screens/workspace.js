@@ -134,7 +134,7 @@ export async function workspaceScreen({ params, query }) {
     const index = S.selected ? indexOf(S.selected) : -1;
     if (index < 0 || !S.detail) return h('div', { class: 'viewport dark', style: 'flex:1' }, emptyState('Select an action in the execution history to see its state before and after.'));
     const d = S.detail, e = effects()[index];
-    const rows = diffRows(d.before, d.after);
+    const rows = diffRows(d.before, d.after, 'info', d.order);
     const resource = (d.raw.resources || [])[0] || '';
     let host = '', rest = '';
     try { const u = new URL(resource); host = u.host; rest = u.pathname; } catch (_) { host = 'recorded state'; }
@@ -240,6 +240,7 @@ export async function workspaceScreen({ params, query }) {
       nav: {
         select: eid => select(eid),
         rollback: () => go(path('/rollback', { effects: e.id })),
+        irreversible: () => go(path('/irreversible', { effect: e.id })),
         compare: () => { S.mode = 'hist'; renderToolbar(); renderStage(); },
         checkpoint: () => { if (effectAtCheckpoint) { S.mode = 'hist'; select(effectAtCheckpoint.id); renderToolbar(); } },
         rewind: () => cp && go(path('/rollback', { checkpoint: cp.id, branch: '1' })),

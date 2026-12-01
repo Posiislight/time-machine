@@ -42,17 +42,17 @@ export function inspector(ctx) {
         iconButton('chevron-down', { box: 24, size: 14, title: 'Next action', onClick: () => step(1), disabled: index === effects.length - 1 }),
         iconButton('x', { box: 24, size: 14, title: 'Close inspector', onClick: close }))),
     h('h2', { class: 'insp-title' }, detail.what),
-    h('div', { class: 'insp-row' }, chip(effect.tool, 'neutral', null, { mono: true }), reversibility(detail.reversibility), effect.flagged ? pill('Flagged', 'warn') : null),
+    h('div', { class: 'insp-row' }, chip(effect.tool, 'neutral', null, { mono: true }), reversibility(detail.reversibility), effect.flagged ? h('span', { title: detail.flag || '' }, pill('Flagged', 'warn')) : null),
     h('div', { class: 'insp-row' }, host ? [icon('globe', 12, 'var(--tx-3)'), h('span', null, host)] : null,
       h('span', { class: 'mono' }, [path, response.demo_time, response.seconds ? response.seconds + ' s' : null].filter(Boolean).join(' · '))),
     h('div', { class: 'insp-tabs' }, tabs([{ key: 'overview', label: 'Overview' }, { key: 'evidence', label: 'Evidence' }, { key: 'raw', label: 'Raw event' }], tab, setTab)));
 
   const overview = () => {
-    const rows = diffRows(detail.before, detail.after, effect.flagged ? 'warn' : 'info');
+    const rows = diffRows(detail.before, detail.after, effect.flagged ? 'warn' : 'info', detail.order);
     const evidenceChecks = detail.evidence.flatMap(checks);
     const others = effects.map((e, i) => ({ e, n: pad(i + 1) })).filter(x => x.e.id !== effect.id && !detail.dependencies.some(d => d.effect === x.e.id));
     return [
-      section('What happened', null, h('p', null, detail.what)),
+      section('What happened', null, h('p', null, detail.narrative || detail.what)),
       section('State before → after', rows.length ? h('button', { type: 'button', class: 'link', on: { click: nav.compare } }, 'Compare states') : null,
         rows.length ? stateTable(rows) : h('p', { class: 'muted' }, 'No state was recorded for this action.')),
       section('Reversibility · inverse operation', verified ? h('span', { class: 'ok-note' }, icon('shield-check', 12), 'verified on this site') : null,
@@ -87,7 +87,9 @@ export function inspector(ctx) {
   const act = (glyph, label, onClick, opts = {}) => h('button', { type: 'button', class: ['act-btn', opts.primary && 'primary'], disabled: !!opts.disabled, on: { click: onClick }, title: opts.title || null },
     glyph === 'diamond' ? h('span', { class: 'ckpt-diamond', style: 'width:9px;height:9px' }) : icon(glyph, opts.primary ? 14 : 13, opts.disabled ? 'var(--tx-3)' : null), h('span', null, label));
   const foot = h('div', { class: 'insp-foot' },
-    act('eye', `Preview rollback of #${number}${dependents.length ? ` and ${dependents.length} dependent${dependents.length === 1 ? '' : 's'}` : ''}`, nav.rollback, { primary: true }),
+    detail.reversibility === 'irreversible'
+      ? act('lock', 'Compensation options for #' + number, nav.irreversible, { primary: true })
+      : act('eye', `Preview rollback of #${number}${dependents.length ? ` and ${dependents.length} dependent${dependents.length === 1 ? '' : 's'}` : ''}`, nav.rollback, { primary: true }),
     h('div', { class: 'pair' }, act('diamond', checkpoint ? `Inspect checkpoint C${checkpoint.ordinal}` : 'No checkpoint before this', nav.checkpoint, { disabled: !checkpoint }),
       act('columns-2', 'Compare states', nav.compare)),
     h('div', { class: 'pair' }, act('git-branch-plus', 'Rewind & branch', nav.rewind, { disabled: !checkpoint, title: checkpoint ? '' : 'Needs a checkpoint before this action' }),

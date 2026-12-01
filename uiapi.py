@@ -157,7 +157,7 @@ class UiApi:
                     'flagged': e['status'] in ('not_completed', 'unknown', 'awaiting_approval')
                     or undo_rules.classify(e) == 'irreversible' or bool((e.get('response') or {}).get('flag'))}
                    for i, e in enumerate(state['effects'])]
-        return {'id': sid, 'title': state['document']['title'], 'status': self._status(sid, state['events']),
+        return {'id': sid, 'title': state['document']['title'], 'status': self._status(sid, state['events']), 'host': _host(state['effects']),
                 'control': self.rt['control'].get(sid), 'effects': effects, 'checkpoints': marks,
                 'dependencies': [list(p) for p in undo_rules.edges(state['effects'])],
                 'branches': self.rt['branches'].list(sid), 'chat': self.rt['chat'].list(sid)}
@@ -228,7 +228,7 @@ class UiApi:
         for s in plan.get('steps', []):
             e = by_id[s['effect']]
             how = (f"{s['call']['tool']}({', '.join(f'{k}={v}' for k, v in sorted((s['call'].get('args') or {}).items()))})"
-                   if s.get('call') else ' · '.join(f'{k} ← {_show(v)}' for k, v in (s.get('expected_changes') or {}).items()))
+                   if s.get('call') else ' · '.join(f'{k} ← {_show(v)}' for k, v in (s.get('expected_changes') or {}).items() if v is not None))
             steps.append({**s, 'seq': number[e['id']], 'tool': e.get('tool') or e['kind'], 'reversibility': undo_rules.classify(e),
                           'how': how, 'inverse': e.get('inverse')})
         kept = [{**k, 'seq': number.get(k['effect']), 'tool': (by_id.get(k['effect']) or {}).get('tool'),
@@ -265,7 +265,7 @@ class UiApi:
                 'counts': {'scope': len(steps) + len(kept) + len(unchanged), 'reversed': len(steps), 'unchanged': len(unchanged),
                            'conditional': len([s for s in steps if s['reversibility'] == 'conditional']), 'irreversible': len(kept),
                            'approvals': len([s for s in steps if s.get('needs_approval')])},
-                'demo': self._is_demo(sid)}
+                'host': _host(everything), 'paused': self.rt['control'].get(sid)['state'] == 'paused', 'demo': self._is_demo(sid)}
         return {'plan': plan, 'view': view}
 
     def progress(self, sid):
@@ -297,6 +297,8 @@ class UiApi:
             seq, detail = numbers.get(eff, (None, (info.get(sid_step) or {}).get('detail', '')))
             rows.append({**s, 'seq': seq, 'detail': detail, 'how': (info.get(sid_step) or {}).get('how', '')})
         started = events[start]['created']
+        args = (job or {}).get('args') or {}
+        mark = next((m for m in self.rt['branches'].checkpoints(sid) if m['id'] == args.get('checkpoint')), None)
         states = {r['step']: r['state'] for r in rows}
         fields = [{'field': f['field'], 'state': ('verified' if states.get(f['step']) in RESTORED else 'running' if states.get(f['step']) == 'running'
                                                   else 'failed' if states.get(f['step']) not in (None, 'queued') else 'pending')}
@@ -307,6 +309,7 @@ class UiApi:
                 'queued': len([r for r in rows if r['state'] == 'queued']),
                 'failed': len([r for r in rows if r['state'] not in ('running', 'queued') and r['state'] not in RESTORED]),
                 'interrupted': interrupted, 'fields': fields, 'started': started, 'elapsed': _seconds(started, finished),
+                'target': f"C{mark['ordinal']}" if mark else None,
                 'finished': finished is not None}
 
     def recovery_start(self, sid, receipt, approvals=(), checkpoint=None, effects=None):
@@ -387,6 +390,11 @@ class UiApi:
             eff = by_id.get(effect_id) or {}
             rows += [{'field': k, 'expected': (eff.get('before') or {}).get(k), 'actual': 'not reached', 'source': '—', 'result': 'unverified',
                       'seq': numbers.get(effect_id), 'step': left} for k in sorted(eff.get('changed') or {})]
+        latest = {}
+        for r in rows:   # one row per field: the last step to touch it decides what the field is now
+            latest.pop(r['field'], None)
+            latest[r['field']] = r
+        rows = sorted(latest.values(), key=lambda r: r['seq'] or 0)
         tally = {k: len([r for r in rows if r['result'] == k]) for k in ('match', 'mismatch', 'unverified')}
         failed = []
         for step_id, d in done:
@@ -417,7 +425,7 @@ class UiApi:
                 else f'Partially restored — needs attention' if run['state'] == 'Partially restored'
                 else 'Recovery failed' if run['state'] == 'Failed' else 'Recovery needs review',
                 'target': target, 'counts': tally, 'checks': len(rows), 'operations': {'done': succeeded, 'total': len(done) + len(run.get('remaining', []))},
-                'finished': runs[-1]['created'], 'duration': _seconds(began['created'], runs[-1]['created']), 'run': 'rcv_' + runs[-1]['created'][-6:],
+                'finished': runs[-1]['created'], 'duration': _seconds(began['created'], runs[-1]['created']), 'run': f"rcv_{runs[-1]['seq']:04x}",
                 'paused': control['state'] == 'paused', 'rows': rows, 'failed': failed, 'options': options, 'kept': kept,
                 'unverified_note': (f"{unverified_fields[0]['field']} could not be read. Unverified is not the same as restored — reconnect the account to check it."
                                     if unverified_fields else None),

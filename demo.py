@@ -153,7 +153,7 @@ class Recovery:
     def _reverse(self, sid, step):
         effect = next(e for e in self.sessions.effects(sid) if e['id'] == step['effect'])
         before, after = effect.get('before') or {}, effect.get('after') or {}
-        keys = sorted(effect.get('changed') or {})
+        keys = [k for k in sorted(effect.get('changed') or {}) if k in before]   # only values the recording knew before the action
         tier = probes.SOURCE_TIER.get(effect.get('source'), 'none')
         failure = (effect.get('response') or {}).get('simulate')
         if failure:
