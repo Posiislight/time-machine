@@ -95,7 +95,7 @@ class UiApi:
     def auto(self):
         with self._lock:
             if self._auto is None:
-                self._auto = AutoRun(self.rt['sessions'], self.rt['control'], self.rt['chat'], live=self._live)
+                self._auto = AutoRun(self.rt['sessions'], self.rt['control'], self.rt['chat'], live=self._live, adapters=self.rt.get('adapters'))
             return self._auto
 
     @property

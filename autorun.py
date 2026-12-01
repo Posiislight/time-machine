@@ -11,6 +11,7 @@ import time
 
 import classifier
 from live import Live
+from recorder import Recorder
 
 SAFE_ACTIONS = ('left_click', 'type', 'key', 'scroll', 'open_url', 'ui_tree')
 OPPOSITE = {'up': 'down', 'down': 'up', 'left': 'right', 'right': 'left'}
@@ -21,7 +22,11 @@ SECRET_TASK = re.compile(r'\b(?:enter|type|fill(?: in)?|input|use)\b[^.]{0,40}\b
 RISKY_EXPLANATION = re.compile(
     r'\b(?:purchase[sd]?|buy(?:ing)?|checkout|check out|pay(?:ing|ment)?|place (?:the |an? |your )?order|order now|add to cart|'
     r'send(?:ing)?|submit(?:ting)?|delete[sd]?|remove[sd]?|confirm(?:ing)? (?:the )?(?:order|booking|purchase)|book(?:ing)?|'
-    r'subscribe|sign ?up|log ?in|sign ?in|password|credit card|card number|cvv)\b', re.I)
+    r'subscribe|sign ?up|log ?in|sign ?in|password|credit card|card number|card|cvv)\b', re.I)
+CART_PROBE = {'source': 'store', 'target': {'paths': ['cart']}}
+# Store buttons that only edit the cart, which the store probe can restore. Matched on the exact UI label.
+CART_EDIT = re.compile(r'\b(?:update quantity|set shipping|set address|apply coupon)\b', re.I)
+SUBMIT = re.compile(r'\bsubmit(?:ting)?\b', re.I)
 BENIGN = re.compile(r'\bsubmit(?:ting)? (?:the |this |that )?(?:url|address|search|query|link)\b|\b(?:address|search) (?:bar|box)\b', re.I)
 
 
@@ -31,16 +36,20 @@ def looks_secret(text):
 
 def looks_risky(explanation):
     text = BENIGN.sub(' ', str(explanation or ''))
+    if CART_EDIT.search(text):   # 'Submit' next to one of these labels is the cart edit; checkout, pay, purchase and card still stop
+        text = SUBMIT.sub(' ', CART_EDIT.sub(' ', text))
     if RISKY_EXPLANATION.search(text):
         return True
     return any(classifier.RANK[cat] >= RISKY_RANK and rx.search(text) for rx, cat in classifier.NAME_HINTS)
 
 
 class AutoRun:
-    def __init__(self, sessions, control, chat, live=None, max_steps=12, step_delay=1.0, sleep=time.sleep, poll=0.5):
+    def __init__(self, sessions, control, chat, live=None, max_steps=12, step_delay=1.0, sleep=time.sleep, poll=0.5, adapters=None):
         self.sessions, self.control, self.chat = sessions, control, chat
         self._live, self.max_steps, self.step_delay, self.sleep, self.poll = live, max_steps, step_delay, sleep, poll
         self._runs, self._threads, self._lock = {}, {}, threading.Lock()
+        self.adapters = adapters or {}
+        self.recorder = Recorder(sessions, self.adapters, sleep=lambda s: self.sleep(s))
 
     @property
     def live(self):
@@ -170,11 +179,23 @@ class AutoRun:
             except Exception:
                 pass
 
+    @staticmethod
+    def _may_change_cart(action):
+        """Only clicks, Enter/Return and typed newlines can submit a store form; reads are checked once."""
+        kind = action['action']
+        if kind == 'left_click':
+            return True
+        if kind == 'key':
+            return bool(re.search(r'return|enter', str(action.get('text') or ''), re.I))
+        return kind == 'type' and '\n' in str(action.get('text') or '')
+
     def _execute(self, sid, computer, explanation, action):
+        detail = (explanation or 'Agent ran ' + action['action'])[:300]
+        if 'store' in self.adapters:
+            return self._execute_probed(sid, computer, detail, action)
         undo = None
         if action['action'] == 'scroll' and action.get('scroll_direction') in OPPOSITE:
             undo = [{**action, 'scroll_direction': OPPOSITE[action['scroll_direction']]}]
-        detail = (explanation or 'Agent ran ' + action['action'])[:300]
         eid = self.sessions.effect(sid, secrets.token_hex(16), 'external', 'pending', detail,
                                    {'computer': computer, 'actions': undo} if undo else None,
                                    inverse='recipe' if undo else None)
@@ -188,4 +209,43 @@ class AutoRun:
             self._end(sid, 'Stopped by an error: ' + (str(error) or type(error).__name__))
             return False
         self.sessions.reconcile(sid, eid, 'completed', 'The computer accepted the ' + action['action'] + ' action')
+        return True
+
+    def _unverified(self, sid, eid, reason):
+        try:
+            self.sessions.mark_unknown(sid, eid, reason)
+        except Exception:
+            pass
+        with self._lock:
+            warned = self._runs[sid].get('warned')
+            self._runs[sid]['warned'] = True
+        if not warned:
+            self.chat.add(sid, 'system', 'Northwind Supply could not be read, so this step is recorded as unverified and cannot be undone automatically: ' + reason[:300])
+
+    def _execute_probed(self, sid, computer, detail, action):
+        """Record the action with the store probe: read the cart, run the step, settle to read it again."""
+        key = secrets.token_hex(16)
+        try:
+            eid = self.recorder.begin(sid, key, 'external', detail, CART_PROBE)
+            probed = True
+        except Exception as error:   # the store cannot be read: still run the step, but never silently untracked
+            eid, probed, why = self.sessions.effect(sid, key, 'external', 'pending', detail), False, str(error) or type(error).__name__
+        try:
+            self.live.action(computer, action)
+        except Exception as error:
+            try:
+                self.sessions.reconcile(sid, eid, 'not_completed', 'The computer rejected the action: ' + str(error))
+            except Exception:
+                pass
+            self._end(sid, 'Stopped by an error: ' + (str(error) or type(error).__name__))
+            return False
+        if not probed:
+            self._unverified(sid, eid, why)
+            return True
+        try:
+            effect = self.recorder.settle(sid, eid, attempts=3 if self._may_change_cart(action) else 1, wait=1.0)
+            if effect['status'] == 'unknown':   # the cart did not change: a read-only step, not an unresolved one
+                self.recorder.reconcile(sid, eid, 'completed', 'Northwind Supply: the cart did not change')
+        except Exception as error:
+            self._unverified(sid, eid, str(error) or type(error).__name__)
         return True
