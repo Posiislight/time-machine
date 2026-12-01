@@ -124,16 +124,26 @@ class AutoRun:
         try:
             if SECRET_TASK.search(task):
                 return self._ask(sid, 'This task involves entering a password, card or payment details. Please do that step yourself', None)
-            steps = []
+            steps, unusable = [], 0
             while True:
                 reason = self._halt(sid)
                 if reason:
                     return self._end(sid, reason)
                 if len(steps) >= limit:
                     return self._end(sid, f'Reached the limit of {limit} steps')
-                suggestion = self.live.suggest(computer, self._progress(task, steps))
-                if not isinstance(suggestion, dict):
-                    return self._end(sid, 'The model gave no usable answer')
+                try:
+                    suggestion = self.live.suggest(computer, self._progress(task, steps))
+                    if not isinstance(suggestion, dict):
+                        raise ValueError('The model did not return a usable action')
+                except ValueError as error:
+                    if 'usable action' not in str(error):
+                        raise
+                    unusable += 1
+                    if unusable > 2:
+                        return self._end(sid, 'Stopped by an error: ' + str(error))
+                    self.chat.add(sid, 'system', 'The model gave an unusable reply, retrying')
+                    continue
+                unusable = 0
                 explanation, action = str(suggestion.get('explanation') or '').strip(), suggestion.get('action')
                 if not action:
                     if explanation:

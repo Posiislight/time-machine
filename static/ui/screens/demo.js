@@ -63,7 +63,7 @@ function customTask(configured) {
         start.disabled = true;
         dialog.setActions([{ label: 'Cancel', disabled: true }, { label: 'Starting…', kind: 'primary', disabled: true }]);
         try {
-          const computer = await post('/api/live/create', { user: 'time-machine', os: 'linux' });
+          const computer = await post('/api/live/create', { user: 'time-machine-' + Date.now().toString(36), os: 'linux' });
           const id = computer.id || computer.computerId || computer.computer_id;
           if (!id) throw new Error('Provider returned no computer ID');
           const created = await post('/api/session/task', { title: task, computer: id });

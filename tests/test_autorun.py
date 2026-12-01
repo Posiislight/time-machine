@@ -71,6 +71,23 @@ class AutoRunTests(unittest.TestCase):
         self.assertEqual([(e['detail'], e['status']) for e in effects], [('Click the address bar', 'completed'), ('Type the URL', 'completed')])
         self.assertEqual(self.texts('agent'), ['Click the address bar', 'Type the URL', 'The heading is Example Domain'])
 
+    def test_one_or_two_unusable_replies_are_retried(self):
+        bad = ValueError('The model did not return a usable action')
+        status = self.go([bad, bad, click('Recovered'), {'explanation': 'Done', 'action': None}])
+        self.assertTrue(status['done'])
+        self.assertEqual(self.texts('system').count('The model gave an unusable reply, retrying'), 2)
+
+    def test_three_consecutive_unusable_replies_stop_with_clear_reason(self):
+        bad = ValueError('The model did not return a usable action')
+        status = self.go([bad, bad, bad])
+        self.assertFalse(status['done'])
+        self.assertIn('did not return a usable action', status['reason'])
+
+    def test_unusable_counter_resets_after_a_good_step(self):
+        bad = ValueError('The model did not return a usable action')
+        status = self.go([bad, bad, click('ok'), bad, bad, {'explanation': 'Done', 'action': None}])
+        self.assertTrue(status['done'])
+
     def test_progress_summary_is_sent_to_the_model(self):
         self.go([click('First step'), click('Second step')])
         self.assertEqual(self.live.tasks[0], 'Open example.com')
