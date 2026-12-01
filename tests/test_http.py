@@ -44,6 +44,9 @@ class HTTPTests(unittest.TestCase):
         return int(head.split()[1]),head.decode().lower(),body
     def test_ui_shell_and_static_assets_are_served(self):
         status,head,body=self.raw_get('/ui');self.assertEqual(status,200);self.assertIn('text/html',head);self.assertIn(b'id="view"',body)
+        status,head,body=self.raw_get('/');self.assertEqual(status,200);self.assertIn(b'id="view"',body)
+        for p in ('/classic','/index.html'):
+            status,head,body=self.raw_get(p);self.assertEqual(status,200)
         status,head,_=self.raw_get('/static/tokens.css');self.assertEqual(status,200);self.assertIn('text/css',head)
         status,head,_=self.raw_get('/static/ui/main.js');self.assertEqual(status,200);self.assertIn('javascript',head)
     def test_static_rejects_traversal_and_unlisted_types(self):

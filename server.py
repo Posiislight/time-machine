@@ -123,9 +123,9 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/ui/rollback/preview':lambda:ui.rollback_preview(sid,q.get('checkpoint',[None])[0],[x for x in q.get('effects',[''])[0].split(',') if x] or None)}
                 if u.path in routes: return self.send(200,routes[u.path]())
                 return self.send(404,{'error':'Not found'})
-            if u.path=='/ui': return self.send(200,(BASE/'static'/'ui.html').read_bytes(),'text/html; charset=utf-8')
+            if u.path in ('/','/ui'): return self.send(200,(BASE/'static'/'ui.html').read_bytes(),'text/html; charset=utf-8')
             if u.path.startswith('/static/'): return self.static(u.path[len('/static/'):])
-            name={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/classic':'classic.html','/classic.js':'classic.js','/classic.css':'classic.css'}.get(u.path)
+            name={'/index.html':'index.html','/app.js':'app.js','/style.css':'style.css','/classic':'classic.html','/classic.js':'classic.js','/classic.css':'classic.css'}.get(u.path)
             if not name:return self.send(404,{'error':'Not found'})
             kind={'html':'text/html; charset=utf-8','js':'application/javascript','css':'text/css'}[name.split('.')[-1]]
             return self.send(200,(BASE/'static'/name).read_bytes(),kind)

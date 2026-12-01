@@ -91,6 +91,17 @@ The server answers only on 127.0.0.1:8765. Every POST (including `/mcp`) needs t
 | `POST /api/patterns/import` | `{items}` | Import patterns |
 | `GET /api/connections` | none | Configured upstreams (without secrets) |
 
+| `GET /api/ui/session`, `/api/ui/action`, `/api/ui/compare` | `id`, `effect`, `a`, `b` | Read models for the dashboard |
+| `GET /api/ui/rollback/preview` | `id`, `checkpoint` or `effects=a,b` | Rollback plan and view |
+| `GET /api/ui/audit` | `id` | Audit log for a session |
+| `POST /api/ui/recovery/accept`, `/handoff` | session, note | Accept a discrepancy or hand a failed step to a person |
+| `POST /api/ui/irreversible/ack` | `{session, effect, note}` | Acknowledge an irreversible action without compensation |
+| `POST /api/ui/branch/activate` | `{session, name}` | Make a branch active and queue its instructions |
+
+### Dashboard and demo mode
+
+Open `http://127.0.0.1:8765/`. `#/demo` replays recorded scenarios (shopping, workplace, email) as sessions marked "[Demo]". Rollbacks on demo sessions run in a local simulator: no network calls and no real accounts are touched. Compensation approval is only ever a named person typing their name and pressing a button.
+
 To undo, call `/api/recovery/plan`, review the steps, then `/api/recovery/run` with the receipt.
 
 Each step ends in exactly one state:
@@ -134,7 +145,7 @@ agent / script ──► SessionRunner ──► resource adapters (Maritime com
 - `recorder.py`: reads before, writes the ledger before dispatch, reads after, then records what changed.
 - `undo.py`: classifies each action (reversible, conditional, irreversible, unresolved), links dependent actions, previews an undo with a receipt, runs it newest first and verifies every value against the stored "before".
 - `sandboxes.py`: Maritime sandbox adapter; a checkpoint saves a real snapshot and a rewind starts a new sandbox from it.
-- `static/`: the dashboard (timeline, rewind preview, receipt). `extension/`: a small Chrome/Edge launcher.
+- `static/ui/`: the dashboard at `/` (plain ES modules, no build step): sessions, workspace, rollback preview, selective rollback, recovery progress and outcome, irreversible actions, branches and comparison. `static/index.html` (v1) stays at `/index.html` and `static/classic.html` at `/classic`. `extension/`: a small Chrome/Edge launcher.
 - `video/` and `scripts/film.py`: how the demo video was filmed and cut.
 
 ## Honest limits
