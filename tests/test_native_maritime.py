@@ -186,3 +186,18 @@ class FileProbeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ComputerSubActionTests(unittest.TestCase):
+    def c(self, tool, args):
+        return classifier.classify('maritime', tool, args, native=nm.table('maritime'))['category']
+
+    def test_looking_is_read_and_acting_is_unknown(self):
+        """Architecture P1-2: a second identical screenshot needed approval because 'computer' was always unknown."""
+        for action in ('screenshot', 'zoom', 'cursor_position', 'scroll', 'wait'):
+            self.assertEqual(self.c('computer', {'action': action}), 'read', action)
+        for action in ('left_click', 'type', 'key', 'double_click', None):
+            self.assertEqual(self.c('computer', {'action': action}), 'unknown', action)
+        self.assertEqual(self.c('computer_batch', {'actions': [{'action': 'screenshot'}, {'action': 'scroll'}]}), 'read')
+        self.assertEqual(self.c('computer_batch', {'actions': [{'action': 'screenshot'}, {'action': 'left_click'}]}), 'unknown')
+        self.assertEqual(self.c('computer_batch', {}), 'unknown')

@@ -49,7 +49,7 @@ class ProbeAdapter:
     def role(self, key, before_value, after_value):
         return 'state'
 
-    def appended_kind(self):
+    def appended_kind(self, keys=None):
         return 'external'
 
     def matches(self, before, actual, keys):

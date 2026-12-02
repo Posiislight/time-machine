@@ -22,6 +22,8 @@ def kind_of(category):
 
 
 def describe(action):
+    if action.get('description'):   # a channel that knows what the step is for (auto-run) says so itself
+        return str(action['description'])[:300]
     where = f" ({', '.join(action['resources'][:3])})" if action.get('resources') else ''
     return f"{action['tool']} on {action['server']}{where}"
 

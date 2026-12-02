@@ -56,7 +56,7 @@ class StoreProbeTests(unittest.TestCase):
         self.assertEqual(after['store:cart:item:paper:qty'], 10)
         self.assertEqual(after['store:cart:address'], 'HQ')
         self.assertEqual([k for k in after if k.startswith('store:outbox:')], ['store:outbox:1'])
-        self.assertEqual(after['store:outbox:1'], 'Delivery address changed to Warehouse B')
+        self.assertEqual(after['store:outbox:1'], 'Email to procurement@acme.example: Delivery address changed to Warehouse B')
 
     def test_errors_and_registry(self):
         with self.assertRaisesRegex(ValueError, 'Unauthorized'):

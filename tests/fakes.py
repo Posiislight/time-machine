@@ -30,5 +30,5 @@ class FakeProbe(probes.ProbeAdapter):
         hits = [p for p in self.roles if key.startswith(p)]
         return self.roles[max(hits, key=len)] if hits else 'state'
 
-    def appended_kind(self):
+    def appended_kind(self, keys=None):
         return 'message'

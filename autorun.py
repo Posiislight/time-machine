@@ -1,21 +1,36 @@
 """Runs a live Maritime task step by step on its own. Dashboard/recovery plane: execution-plane modules must not import it.
 
-Each step asks the model for ONE action, records it as a pending effect (the same path as /api/live/action),
-runs it on the computer and settles the effect. Anything that could be irreversible, or that touches passwords,
-cards or payments, is never run: the agent stops and leaves the suggestion in the chat for the person to approve.
+Each step asks the model for ONE action. Steps that could change something outside the computer go through the Gate
+(policy, intent row before dispatch, exactly-once operation key), run on the computer, and are settled against a probe
+when one watches the session's target. Anything that could be irreversible, or that touches passwords, cards or
+payments, is never run on the model's say-so: the agent stops and the person approves or dismisses the step.
+
+What this can and cannot see:
+- With the Northwind Supply probe, a step on the store is checked against the store's whole state (cart, sent emails,
+  orders, payments). A click that sent an email is recorded as an irreversible side effect and disclosed.
+- On any other site, nothing outside the computer is observed. Steps that could submit something are recorded as
+  "outcome not observed" and kept on rewind; they are never shown as read-only.
+- The page the browser is on is reported by the model from the address bar. Time Machine opens the target itself at
+  the start, and stops or returns to it when the model reports another site, but cannot read the URL independently.
 """
+import json
 import re
 import secrets
 import threading
 import time
+import urllib.parse
 
 import classifier
-from live import Live
+import probes
+from actions import args_hash, redact
+from gate import Gate
+from live import Live, MaritimeError
 from recorder import Recorder
+from store_probe import EVERYTHING
 
 SAFE_ACTIONS = ('left_click', 'type', 'key', 'scroll', 'open_url', 'ui_tree')
-OPPOSITE = {'up': 'down', 'down': 'up', 'left': 'right', 'right': 'left'}
 RISKY_RANK = classifier.RANK['delete']
+END_STATES = ('completed', 'incomplete', 'stopped', 'failed')
 
 SECRET_TEXT = re.compile(r'passw|passcode|\bcvv\b|\bcvc\b|\bpin\b|(?:\d[ -]?){13,19}', re.I)
 SECRET_TASK = re.compile(r'\b(?:enter|type|fill(?: in)?|input|use)\b[^.]{0,40}\b(?:password|passcode|card|cvv|cvc|payment|iban)', re.I)
@@ -23,19 +38,51 @@ RISKY_EXPLANATION = re.compile(
     r'\b(?:purchase[sd]?|buy(?:ing)?|checkout|check out|pay(?:ing|ment)?|place (?:the |an? |your )?order|order now|add to cart|'
     r'send(?:ing)?|submit(?:ting)?|delete[sd]?|remove[sd]?|confirm(?:ing)? (?:the )?(?:order|booking|purchase)|book(?:ing)?|'
     r'subscribe|sign ?up|log ?in|sign ?in|password|credit card|card number|card|cvv)\b', re.I)
-CART_PROBE = {'source': 'store', 'target': {'paths': ['cart']}}
+FINANCIAL = re.compile(r'\b(?:purchase|buy|checkout|check out|pay|payment|place (?:the |an? |your )?order|order now|card|cvv)', re.I)
+SENDING = re.compile(r'\b(?:send|submit|subscribe|sign ?up|post|publish)', re.I)
+DELETING = re.compile(r'\b(?:delete|remove)', re.I)
 # Store buttons that only edit the cart, which the store probe can restore. Matched on the exact UI label.
 CART_EDIT = re.compile(r'\b(?:update quantity|set shipping|set address|apply coupon)\b', re.I)
 SUBMIT = re.compile(r'\bsubmit(?:ting)?\b', re.I)
 BENIGN = re.compile(r'\bsubmit(?:ting)? (?:the |this |that )?(?:url|address|search|query|link)\b|\b(?:address|search) (?:bar|box)\b', re.I)
+# A clause that only says what will NOT happen ("no payment or order will be placed") is a reassurance, not a plan.
+NEGATION = re.compile(r"\b(?:no|not|never|nothing|none|neither|without|nor|don't|do not|won't|will not|avoid(?:ing)?|instead of|rather than|before (?:any|the) )\b", re.I)
+CLAUSE = re.compile(r'[.;,!?()\n]|\s(?:but|and then|then|so)\s', re.I)
+# A "finished" reply that still tells someone to do something has not finished.
+PENDING = re.compile(r'\b(?:(?:you|i|we) (?:need|have|must|should|will|can) (?:to )?(?:click|press|tap|select|type|enter|submit)|'
+                     r'needs? to be (?:clicked|pressed|submitted|saved|applied)|'
+                     r'(?:^|[.:;]\s*)(?:click|press|tap|select|choose|type|enter|submit)\b|'
+                     r'to (?:commit|save|apply|confirm|finish|complete) (?:this|the|these|it)\b|not (?:yet )?(?:been )?(?:saved|applied|updated|submitted))', re.I)
+DONE_TEXT = re.compile(r'\b(?:done|finished|complete[d]?|all set|successfully|now (?:shows|set|reads))\b', re.I)
+URLISH = re.compile(r'\bhttps?://[^\s"\'<>)]+', re.I)
+DONE_WORDS = ('done', 'finished', 'complete', 'completed')
 
 
 def looks_secret(text):
     return bool(isinstance(text, str) and SECRET_TEXT.search(text))
 
 
+def _affirmative(text):
+    """Each clause cut at its first negation: 'No payment will be made' drops out, 'Click Place order without paying' keeps 'Click Place order'."""
+    kept = []
+    for clause in CLAUSE.split(str(text or '')):
+        if not clause:
+            continue
+        found = NEGATION.search(clause)
+        kept.append(clause[:found.start()] if found else clause)
+    return ' '.join(kept)
+
+
+def risky_label(label):
+    """The visible label of what is about to be clicked, taken as it is: a 'Place order' button is risky whatever the prose says."""
+    text = BENIGN.sub(' ', str(label or ''))
+    if CART_EDIT.search(text):
+        text = SUBMIT.sub(' ', CART_EDIT.sub(' ', text))
+    return bool(RISKY_EXPLANATION.search(text))
+
+
 def looks_risky(explanation):
-    text = BENIGN.sub(' ', str(explanation or ''))
+    text = BENIGN.sub(' ', _affirmative(explanation))
     if CART_EDIT.search(text):   # 'Submit' next to one of these labels is the cart edit; checkout, pay, purchase and card still stop
         text = SUBMIT.sub(' ', CART_EDIT.sub(' ', text))
     if RISKY_EXPLANATION.search(text):
@@ -43,13 +90,53 @@ def looks_risky(explanation):
     return any(classifier.RANK[cat] >= RISKY_RANK and rx.search(text) for rx, cat in classifier.NAME_HINTS)
 
 
+def risk_category(text):
+    """What a risky step would most likely do: the Gate category it is recorded under once a person approves it."""
+    text = _affirmative(text)
+    if FINANCIAL.search(text):
+        return 'financial'
+    if SENDING.search(text) or re.search(r'email|message', text, re.I):
+        return 'send'
+    if DELETING.search(text):
+        return 'delete'
+    return 'unknown'
+
+
+def host_of(url):
+    text = str(url or '').strip()
+    if not text:
+        return ''
+    return (urllib.parse.urlsplit(text if '//' in text else '//' + text).hostname or '').lower()
+
+
+def target_from(text):
+    """The first http(s) URL in a task, as the session's target, or None."""
+    found = URLISH.search(str(text or ''))
+    if not found:
+        return None
+    url = found.group(0).rstrip('.,;:')
+    host = host_of(url)
+    return {'url': url, 'host': host} if host else None
+
+
+def may_change(action):
+    """Only clicks, Enter/Return, typed newlines and opening a URL can submit something; scrolling, typing and other keys cannot."""
+    kind = action['action']
+    if kind in ('left_click', 'open_url'):
+        return True
+    if kind == 'key':
+        return bool(re.search(r'return|enter', str(action.get('text') or ''), re.I))
+    return kind == 'type' and '\n' in str(action.get('text') or '')
+
+
 class AutoRun:
-    def __init__(self, sessions, control, chat, live=None, max_steps=12, step_delay=1.0, sleep=time.sleep, poll=0.5, adapters=None):
+    def __init__(self, sessions, control, chat, live=None, max_steps=30, step_delay=1.0, sleep=time.sleep, poll=0.5, adapters=None, gate=None):
         self.sessions, self.control, self.chat = sessions, control, chat
         self._live, self.max_steps, self.step_delay, self.sleep, self.poll = live, max_steps, step_delay, sleep, poll
         self._runs, self._threads, self._lock = {}, {}, threading.Lock()
         self.adapters = adapters or {}
         self.recorder = Recorder(sessions, self.adapters, sleep=lambda s: self.sleep(s))
+        self.gate = gate or Gate(sessions, self.adapters, {}, None, sleep=lambda s: self.sleep(s), control=control)
 
     @property
     def live(self):
@@ -59,15 +146,17 @@ class AutoRun:
     def start(self, sid, task, max_steps=None):
         if not isinstance(task, str) or not task.strip():
             raise ValueError('Describe the task first')
-        computer = self._computer(sid)
-        limit = self.max_steps if max_steps is None else max(1, min(int(max_steps), 50))
+        computer, target = self._computer(sid), self._target(sid, task)
+        limit = self.max_steps if max_steps is None else max(1, min(int(max_steps), 60))
         with self._lock:
             if self._runs.get(sid, {}).get('running'):
                 raise ValueError('The agent is already running on this session')
-            self._runs[sid] = {'running': True, 'steps': 0, 'done': False, 'reason': None, 'suggestion': None, 'stop': False}
-            thread = threading.Thread(target=self._run, args=(sid, task.strip(), computer, limit), daemon=True)
-            self._threads[sid] = thread
-        thread.start()
+            self._runs[sid] = {'id': secrets.token_hex(6), 'running': True, 'state': 'running', 'steps': 0, 'done': False, 'reason': None,
+                               'suggestion': None, 'stop': False, 'task': task.strip(), 'computer': computer, 'limit': limit,
+                               'target': target, 'history': [], 'notes': [], 'effects': [], 'handled': set(), 'last': [],
+                               'irreversible_labels': {}, 'warned': False}
+        self.sessions.record(sid, 'session_autorun_started', {'task': task.strip()[:300], 'target': target, 'run': self._runs[sid]['id']})
+        self._spawn(sid, self._run, sid, True)
         return self.status(sid)
 
     def stop(self, sid):
@@ -79,9 +168,53 @@ class AutoRun:
     def status(self, sid):
         with self._lock:
             run = self._runs.get(sid)
-            if not run:
-                return {'running': False, 'steps': 0, 'done': False, 'reason': None, 'suggestion': None}
-            return {k: run[k] for k in ('running', 'steps', 'done', 'reason', 'suggestion')}
+            if run:
+                suggestion = run['suggestion']
+                shown = {k: suggestion[k] for k in ('id', 'explanation', 'action', 'why', 'approvable')} if suggestion else None
+                return {'running': run['running'], 'state': run['state'], 'steps': run['steps'], 'done': run['done'],
+                        'reason': run['reason'], 'suggestion': shown, 'target': run['target']}
+        return self._from_history(sid)
+
+    def approve(self, sid, suggestion_id):
+        """Run the step the agent stopped for, exactly once, then let the agent carry on."""
+        with self._lock:
+            run = self._runs.get(sid)
+            suggestion = self._pending(run, suggestion_id)
+            if not suggestion['approvable']:
+                raise ValueError('This step cannot be approved here: ' + suggestion['why'])
+            run['handled'].add(suggestion_id)
+            run.update(running=True, state='running', suggestion=None, reason=None, stop=False)
+        self.sessions.record(sid, 'autorun_approved', {'suggestion': suggestion_id, 'explanation': suggestion['explanation'][:300]})
+        self.chat.add(sid, 'system', 'You approved: ' + (suggestion['explanation'] or 'the suggested step')[:3800])
+        self._spawn(sid, self._resume, sid, suggestion)
+        return self.status(sid)
+
+    def dismiss(self, sid, suggestion_id):
+        with self._lock:
+            run = self._runs.get(sid)
+            suggestion = self._pending(run, suggestion_id)
+            run['handled'].add(suggestion_id)
+        self.sessions.record(sid, 'autorun_dismissed', {'suggestion': suggestion_id})
+        self._end(sid, 'stopped', 'You declined the suggested step; nothing was run')
+        return self.status(sid)
+
+    def manual(self, sid, computer, action, description):
+        """One action a person chose (/api/live/action): recorded and checked like an agent step, never resumes an agent."""
+        if computer != self._computer(sid):
+            raise ValueError('Computer does not match session')
+        if not isinstance(action, dict) or action.get('action') not in SAFE_ACTIONS:
+            raise ValueError('Unsupported live action')
+        with self._lock:
+            if self._runs.get(sid, {}).get('running'):
+                raise ValueError('The agent is running on this session; stop it or approve its step instead')
+            target = self._target(sid, '')
+            run = self._runs.setdefault(sid, {'id': secrets.token_hex(6), 'running': False, 'state': 'idle', 'steps': 0, 'done': False,
+                                              'reason': None, 'suggestion': None, 'stop': False, 'task': '', 'computer': computer,
+                                              'limit': self.max_steps, 'target': target, 'history': [], 'notes': [], 'effects': [],
+                                              'handled': set(), 'last': [], 'irreversible_labels': {}, 'warned': False})
+        reply = {'explanation': str(description or 'Approved by you')[:300], 'action': action, 'page_url': '', 'target': ''}
+        outcome = self._dispatch(sid, run, reply, approved=True, category=None, key='manual:' + secrets.token_hex(8))
+        return outcome
 
     def wait(self, sid, timeout=10):
         thread = self._threads.get(sid)
@@ -89,20 +222,80 @@ class AutoRun:
             thread.join(timeout)
 
     # -- internals ---------------------------------------------------------------------------
-    def _computer(self, sid):
+    def _spawn(self, sid, fn, *args):
+        thread = threading.Thread(target=fn, args=args, daemon=True)
+        self._threads[sid] = thread
+        thread.start()
+
+    @staticmethod
+    def _pending(run, suggestion_id):
+        suggestion = (run or {}).get('suggestion')
+        if run and suggestion_id in run['handled']:
+            raise ValueError('This suggestion was already handled')
+        if not run or run['state'] != 'awaiting_approval' or not suggestion or suggestion['id'] != suggestion_id:
+            raise ValueError('This suggestion is no longer waiting for you')
+        return suggestion
+
+    def _agent(self, sid):
         resources = self.sessions.state(sid)['document']['resources']
-        found = ((resources.get('computer') or {}).get('state') or {}).get('id') \
-            or ((resources.get('agent') or {}).get('state') or {}).get('computer')
+        return resources, ((resources.get('agent') or {}).get('state') or {})
+
+    def _computer(self, sid):
+        resources, agent = self._agent(sid)
+        found = ((resources.get('computer') or {}).get('state') or {}).get('id') or agent.get('computer')
         if not found:
             raise ValueError('This session has no computer')
         return found
+
+    def _target(self, sid, task):
+        """The site this session works on: bound when the session was made, else taken from the task once and stored."""
+        resources, agent = self._agent(sid)
+        if isinstance(agent.get('target'), dict) and agent['target'].get('host'):
+            found = target_from(task)
+            if found and found['host'] != agent['target']['host']:
+                raise ValueError(f"This session is bound to {agent['target']['host']}; the task names {found['host']}. Start a new session for another site.")
+            return agent['target']
+        found = target_from(task)
+        if found and 'agent' in resources:
+            resources = json.loads(json.dumps(resources))
+            resources['agent']['state']['target'] = found
+            self.sessions.update(sid, resources)
+        return found
+
+    def _from_history(self, sid):
+        """No run in memory: what the session's events say. A run that started and never ended was cut off by a restart."""
+        empty = {'running': False, 'state': 'idle', 'steps': 0, 'done': False, 'reason': None, 'suggestion': None, 'target': None}
+        try:
+            events = self.sessions.state(sid)['events']
+        except Exception:
+            return empty
+        started = [e for e in events if e['kind'] == 'session_autorun_started']
+        if not started:
+            return empty
+        ended = [e for e in events if e['kind'] == 'session_autorun_ended' and e['seq'] > started[-1]['seq']]
+        detail = _detail(ended[-1] if ended else started[-1])
+        if ended:
+            return {**empty, 'state': detail.get('state', 'stopped'), 'steps': detail.get('steps', 0), 'done': detail.get('state') == 'completed',
+                    'reason': detail.get('reason'), 'target': detail.get('target')}
+        return {**empty, 'state': 'interrupted', 'target': detail.get('target'),
+                'reason': 'Time Machine stopped while the agent was running; the agent is not running now. Check the history before starting again.'}
 
     def _set(self, sid, **fields):
         with self._lock:
             self._runs[sid].update(fields)
 
-    def _end(self, sid, reason, done=False, suggestion=None):
-        self._set(sid, running=False, done=done, reason=reason, suggestion=suggestion)
+    def _end(self, sid, state, reason):
+        with self._lock:
+            run = self._runs[sid]
+            run.update(running=False, state=state, done=state == 'completed', reason=reason)
+            if state != 'awaiting_approval':
+                run['suggestion'] = None
+            steps, target = run['steps'], run['target']
+        if state in END_STATES:
+            try:
+                self.sessions.record(sid, 'session_autorun_ended', {'state': state, 'reason': reason, 'steps': steps, 'target': target})
+            except Exception:
+                pass
 
     def _halt(self, sid):
         """Why the run must end now, or None. A paused session waits here until it is resumed."""
@@ -116,136 +309,406 @@ class AutoRun:
                 return None
             self.sleep(self.poll)
 
-    def _ask(self, sid, explanation, action):
-        text = 'Needs your approval: ' + str(explanation or 'the next step')
+    def _ask(self, sid, explanation, action, why, approvable=True, category='unknown'):
+        """Stop and leave the step for the person. Nothing has run."""
+        sug = {'id': secrets.token_hex(8), 'explanation': str(explanation or 'the next step'), 'action': action,
+               'why': why, 'approvable': bool(action) and approvable, 'category': category}
+        text = 'Needs your approval: ' + sug['explanation'] + ' (' + why + ')'
         self.chat.add(sid, 'system', text[:3900])
-        self._end(sid, text, suggestion={'explanation': explanation, 'action': action} if action else None)
+        self.sessions.record(sid, 'autorun_suggestion', {'id': sug['id'], 'explanation': sug['explanation'][:300], 'why': why,
+                                                         'approvable': sug['approvable']})
+        with self._lock:
+            self._runs[sid]['suggestion'] = sug
+        self._end(sid, 'awaiting_approval', 'Needs your approval: ' + sug['explanation'])
 
-    def _progress(self, task, steps):
-        if not steps:
-            return task
-        shown = steps[-8:]
-        lines = [f'{i}. {s}' for i, s in enumerate(shown, len(steps) - len(shown) + 1)]
-        return (task + '\n\nSteps already done on this computer (' + str(len(steps)) + '):\n' + '\n'.join(lines)
-                + '\nContinue from the current screen. If the task is finished, return action null and put the answer in the explanation.')
+    def _progress(self, run):
+        parts = [run['task']]
+        if run['target']:
+            parts.append(f"Work only on {run['target']['url']} (host {run['target']['host']}). Time Machine opened it in the browser at the start. "
+                         'Report the address bar URL in page_url every time.')
+        steps = run['history']
+        if steps:
+            shown = steps[-10:]
+            lines = [f'{i}. {s}' for i, s in enumerate(shown, len(steps) - len(shown) + 1)]
+            parts.append('Steps already done on this computer (' + str(len(steps)) + '):\n' + '\n'.join(lines))
+        if run['notes']:
+            parts.append('Notes from Time Machine:\n' + '\n'.join('- ' + n for n in run['notes'][-4:]))
+        parts.append('Continue from the current screen. A step is done only after you return it as the action and the screen shows the result. '
+                     'When everything is done return status "done" and action null.')
+        return '\n\n'.join(parts)
 
-    def _run(self, sid, task, computer, limit):
+    def _probe_for(self, run):
+        """The store probe, only when the session is bound to the store's own host; never for any other site or account."""
+        store = self.adapters.get('store')
+        target = run.get('target')
+        if store is None or not target or not getattr(store, 'serves', None) or not store.serves(target['host']):
+            return None
+        return {'source': 'store', 'target': {'paths': list(EVERYTHING)}}
+
+    def _open_target(self, sid, run):
+        """Load the target fresh so the agent never reasons from a page an earlier task left behind."""
+        url = run['target']['url']
         try:
-            if SECRET_TASK.search(task):
-                return self._ask(sid, 'This task involves entering a password, card or payment details. Please do that step yourself', None)
-            steps, unusable = [], 0
-            while True:
-                reason = self._halt(sid)
-                if reason:
-                    return self._end(sid, reason)
-                if len(steps) >= limit:
-                    return self._end(sid, f'Reached the limit of {limit} steps')
-                try:
-                    suggestion = self.live.suggest(computer, self._progress(task, steps))
-                    if not isinstance(suggestion, dict):
-                        raise ValueError('The model did not return a usable action')
-                except ValueError as error:
-                    if 'usable action' not in str(error):
-                        raise
-                    unusable += 1
-                    if unusable > 2:
-                        return self._end(sid, 'Stopped by an error: ' + str(error))
-                    self.chat.add(sid, 'system', 'The model gave an unusable reply, retrying')
-                    continue
-                unusable = 0
-                explanation, action = str(suggestion.get('explanation') or '').strip(), suggestion.get('action')
-                if not action:
-                    if explanation:
-                        self.chat.add(sid, 'agent', explanation[:3900])
-                    return self._end(sid, 'Task finished', done=True)
-                if not isinstance(action, dict) or action.get('action') not in SAFE_ACTIONS:
-                    return self._ask(sid, explanation or 'an action that needs your decision', action)
-                typed = action.get('text') if action['action'] == 'type' else None
-                if looks_risky(explanation) or looks_secret(typed) or looks_risky(typed):
-                    return self._ask(sid, explanation or 'a step that may enter sensitive details or change something', action)
-                reason = self._halt(sid)   # the person may have stopped it while the model was thinking
-                if reason:
-                    return self._end(sid, reason)
-                if not self._execute(sid, computer, explanation, action):
-                    return
-                steps.append((explanation or action['action']) + ' [' + action['action'] + ']')
-                self._set(sid, steps=len(steps))
-                if explanation:
-                    self.chat.add(sid, 'agent', explanation[:3900])
-                self.sleep(self.step_delay)
+            self.live.action(run['computer'], {'action': 'open_url', 'text': url, 'url': url})
+            how = 'open_url'
+        except MaritimeError as error:
+            if error.kind not in ('rejected', 'not_found') or error.status == 404:
+                raise
+            for step in ({'action': 'key', 'text': 'ctrl+l'}, {'action': 'type', 'text': url + '\n'}):
+                self.live.action(run['computer'], step)
+            how = 'address bar'
+        self.sessions.record(sid, 'autorun_opened_target', {'url': url, 'how': how})
+        run['history'].append(f'Time Machine opened {url}')
+        self.sleep(2.0)
+
+    def _run(self, sid, fresh):
+        try:
+            with self._lock:
+                run = self._runs[sid]
+            if fresh and SECRET_TASK.search(run['task']):
+                return self._ask(sid, 'This task involves entering a password, card or payment details', None,
+                                 'Time Machine never types these; please do that step yourself', approvable=False)
+            if fresh and run['target']:
+                self._open_target(sid, run)
+            self._loop(sid, run)
         except Exception as error:   # never take the server thread down with it
             try:
-                self._end(sid, 'Stopped by an error: ' + (str(error) or type(error).__name__))
+                self._end(sid, 'failed', 'Stopped by an error: ' + (str(error) or type(error).__name__))
             except Exception:
                 pass
 
-    @staticmethod
-    def _may_change_cart(action):
-        """Only clicks, Enter/Return and typed newlines can submit a store form; reads are checked once."""
-        kind = action['action']
-        if kind == 'left_click':
-            return True
-        if kind == 'key':
-            return bool(re.search(r'return|enter', str(action.get('text') or ''), re.I))
-        return kind == 'type' and '\n' in str(action.get('text') or '')
-
-    def _execute(self, sid, computer, explanation, action):
-        detail = (explanation or 'Agent ran ' + action['action'])[:300]
-        if 'store' in self.adapters:
-            return self._execute_probed(sid, computer, detail, action)
-        undo = None
-        if action['action'] == 'scroll' and action.get('scroll_direction') in OPPOSITE:
-            undo = [{**action, 'scroll_direction': OPPOSITE[action['scroll_direction']]}]
-        eid = self.sessions.effect(sid, secrets.token_hex(16), 'external', 'pending', detail,
-                                   {'computer': computer, 'actions': undo} if undo else None,
-                                   inverse='recipe' if undo else None)
+    def _resume(self, sid, suggestion):
         try:
-            self.live.action(computer, action)
+            with self._lock:
+                run = self._runs[sid]
+            reason = self._halt(sid)
+            if reason:
+                return self._end(sid, 'stopped', reason)
+            reply = {'explanation': suggestion['explanation'], 'action': suggestion['action'],
+                     'page_url': suggestion.get('page_url', ''), 'target': suggestion.get('label', '')}
+            if not self._step(sid, run, reply, approved=True, category=suggestion['category'], key='approved:' + suggestion['id']):
+                return
+            self._loop(sid, run)
         except Exception as error:
             try:
-                self.sessions.reconcile(sid, eid, 'not_completed', 'The computer rejected the action: ' + str(error))
+                self._end(sid, 'failed', 'Stopped by an error: ' + (str(error) or type(error).__name__))
             except Exception:
                 pass
-            self._end(sid, 'Stopped by an error: ' + (str(error) or type(error).__name__))
+
+    def _loop(self, sid, run):
+        unusable, nudged, rejected = 0, 0, 0
+        while True:
+            reason = self._halt(sid)
+            if reason:
+                return self._end(sid, 'stopped', reason)
+            if run['steps'] >= run['limit']:
+                return self._end(sid, 'incomplete', f"Reached the limit of {run['limit']} steps before the agent said it was finished")
+            try:
+                reply = self.live.suggest(run['computer'], self._progress(run))
+                if not isinstance(reply, dict):
+                    raise ValueError('The model did not return a usable action')
+            except ValueError as error:
+                if 'usable action' not in str(error):
+                    raise
+                unusable += 1
+                if unusable > 2:
+                    return self._end(sid, 'failed', 'Stopped by an error: ' + str(error))
+                self.chat.add(sid, 'system', 'The model gave an unusable reply, retrying')
+                continue
+            unusable = 0
+            explanation, action = str(reply.get('explanation') or '').strip(), reply.get('action')
+            status = str(reply.get('status') or '').strip().lower()
+            if not action:
+                claimed = status in DONE_WORDS or (not status and bool(DONE_TEXT.search(explanation)))
+                finished = claimed and not PENDING.search(explanation)
+                if status == 'blocked':
+                    if explanation:
+                        self.chat.add(sid, 'agent', explanation[:3900])
+                    return self._end(sid, 'incomplete', 'The agent says it cannot continue: ' + (explanation[:300] or 'no reason given'))
+                if finished:
+                    return self._finish(sid, run, explanation)
+                if nudged < 1:   # one reminder: a described step is not a done step
+                    nudged += 1
+                    run['notes'].append('Your last reply returned no action but did not finish the task'
+                                        + (f' ("{explanation[:160]}")' if explanation else '')
+                                        + '. If a step remains, return it as the action. If it is truly finished, return status "done".')
+                    continue
+                if explanation:
+                    self.chat.add(sid, 'agent', explanation[:3900])
+                return self._end(sid, 'incomplete', 'The agent stopped without finishing: ' + (explanation[:300] or 'no reason given'))
+            nudged = 0
+            if not isinstance(action, dict) or action.get('action') not in SAFE_ACTIONS:
+                return self._ask(sid, explanation or 'an action that needs your decision', action, 'this kind of action is not run automatically')
+            outcome = self._step(sid, run, reply)
+            if outcome is False:
+                return
+            if outcome == 'rejected':
+                rejected += 1
+                if rejected > 2:
+                    return self._end(sid, 'failed', 'The computer rejected three actions in a row: ' + run['notes'][-1][:300])
+                continue
+            rejected = 0
+            if self._looping(run):
+                return self._end(sid, 'incomplete', 'The agent repeated the same step three times without any observed change')
+            self.sleep(self.step_delay)
+
+    def _looping(self, run):
+        last = run['last'][-3:]
+        return len(last) == 3 and len({a for a, _ in last}) == 1 and not any(changed for _, changed in last)
+
+    def _finish(self, sid, run, explanation):
+        """The model says it is finished: say so, and next to it what Time Machine actually saw happen."""
+        if explanation:
+            self.chat.add(sid, 'agent', explanation[:3900])
+        summary = self._observed_summary(sid, run)
+        self.chat.add(sid, 'system', summary[:3900])
+        self._end(sid, 'completed', 'The agent reports the task finished. ' + summary[:600])
+
+    def _observed_summary(self, sid, run):
+        ids = set(run['effects'])
+        effects = [e for e in self.sessions.effects(sid) if e['id'] in ids]
+        changes, kept, unseen = [], [], 0
+        for e in effects:
+            changed, before, after = e.get('changed') or {}, e.get('before') or {}, e.get('after') or {}
+            if e['operation_key'].endswith(':appended'):
+                kept.append(e['detail'].split('): ', 1)[-1])
+                continue
+            for k in sorted(changed):
+                if changed[k] == 'state':
+                    changes.append(f'{k.split(":")[-2] if k.endswith(":qty") else k.split(":")[-1]} {before.get(k)} → {after.get(k)}')
+                elif changed[k] == 'append_only':
+                    kept.append(str(after.get(k)))
+            if e.get('category') == 'unknown':
+                unseen += 1
+        parts = ['What Time Machine observed: ' + ('; '.join(changes) if changes else 'no recorded state changes') + '.']
+        if kept:
+            parts.append('Side effects that cannot be undone: ' + '; '.join(kept) + '.')
+        if unseen:
+            parts.append(f'{unseen} step(s) on a site Time Machine cannot read; their outcome was not observed.')
+        if not self._probe_for(run):
+            parts.append('No probe watches this site, so effects outside the computer are not checked.')
+        return ' '.join(parts)
+
+    # -- one step ------------------------------------------------------------------------------------
+    def _step(self, sid, run, reply, approved=False, category=None, key=None):
+        """Check, record, run and settle one step. False ends the run (already ended); 'rejected' asks the model again."""
+        explanation, action = str(reply.get('explanation') or '').strip(), reply['action']
+        label = str(reply.get('target') or '').strip()[:120]
+        page = str(reply.get('page_url') or '').strip()[:500]
+        typed = action.get('text') if action['action'] == 'type' else None
+        if not approved:
+            words = ' '.join(x for x in (explanation, label) if x)
+            if looks_secret(typed):
+                self._ask(sid, explanation or 'a step that types sensitive details', action,
+                          'it types what looks like a password or card number; please type it yourself', approvable=False)
+                return False
+            if looks_risky(explanation) or risky_label(label) or looks_risky(typed):
+                self._ask(sid, explanation or 'a step that may change something that cannot be undone', action,
+                          'it may pay, order, send, delete or sign in', category=risk_category(' '.join(x for x in (words, typed or '') if x)))
+                self._remember(run, reply)
+                return False
+            off = self._off_target(run, action, page)
+            if off:
+                return self._recover_target(sid, run, off)
+            repeat = run['irreversible_labels'].get(self._label_key(explanation, label))
+            if repeat and may_change(action):
+                self._ask(sid, explanation, action, f'the same step earlier caused something that cannot be undone ({repeat[:120]})',
+                          category='send')
+                self._remember(run, reply)
+                return False
+        reason = self._halt(sid)   # the person may have stopped it while the model was thinking
+        if reason:
+            self._end(sid, 'stopped', reason)
             return False
-        self.sessions.reconcile(sid, eid, 'completed', 'The computer accepted the ' + action['action'] + ' action')
+        outcome = self._dispatch(sid, run, reply, approved, category, key)
+        if outcome in ('failed', 'refused'):
+            return False
+        if outcome == 'rejected':
+            return 'rejected'
+        run['history'].append((explanation or action['action']) + ' [' + action['action'] + ']' + (' (approved by the person)' if approved else ''))
+        self._set(sid, steps=run['steps'] + 1)
+        if explanation:
+            self.chat.add(sid, 'agent', explanation[:3900])
         return True
 
-    def _unverified(self, sid, eid, reason):
+    def _remember(self, run, reply):
+        with self._lock:
+            sug = run['suggestion']
+            if sug:
+                sug['page_url'], sug['label'] = str(reply.get('page_url') or ''), str(reply.get('target') or '')
+
+    @staticmethod
+    def _label_key(explanation, label):
+        return (label or re.sub(r'\W+', ' ', explanation).strip()).lower()[:120]
+
+    def _off_target(self, run, action, page):
+        """Why this step would act outside the session's target, or None."""
+        target = run['target']
+        if not target:
+            return None
+        if action['action'] in ('open_url', 'type'):
+            dest = host_of((URLISH.search(str(action.get('text') or action.get('url') or '')) or [''])[0])
+            if dest and dest != target['host']:
+                return f'it would open {dest}, not {target["host"]}'
+        seen = host_of(page)
+        if seen and seen != target['host'] and may_change(action):
+            return f'the browser is on {seen}, not {target["host"]}'
+        return None
+
+    def _recover_target(self, sid, run, why):
+        """Return the browser to the target once per run; a second time, stop rather than act somewhere unrecorded."""
+        with self._lock:
+            run['returned'] = run.get('returned', 0) + 1
+            again = run['returned'] > 1
+        if again or not run['target']:
+            self._end(sid, 'stopped', 'Stopped before acting on the wrong site: ' + why)
+            return False
+        self.chat.add(sid, 'system', 'Time Machine did not run that step because ' + why + '; it opened the task site again.')
+        run['notes'].append('Your last step was not run because ' + why + '. Time Machine reopened ' + run['target']['url'] + '.')
+        self._open_target(sid, run)
+        return 'rejected'
+
+    def _gate_action(self, run, reply, category, key):
+        action = reply['action']
+        page = str(reply.get('page_url') or '')
+        server = (run['target'] or {}).get('host') or 'maritime-computer'
+        args = {**action, 'page': host_of(page), 'target': str(reply.get('target') or '')[:120]}
+        return {'channel': 'autorun', 'server': server, 'description': (str(reply.get('explanation') or '').strip() or 'Agent ran ' + action['action'])[:300], 'tool': 'computer.' + action['action'], 'args': args,
+                'args_redacted': redact(args), 'args_hash': args_hash(server, 'computer.' + action['action'], args),
+                'category': category, 'op_key': f"autorun:{run['id']}:{key}", 'resources': []}
+
+    def _dispatch(self, sid, run, reply, approved, category, key):
+        """Record before dispatch, run on the computer, settle. Returns 'ok', 'rejected', 'failed' or 'refused'."""
+        action = reply['action']
+        explanation = str(reply.get('explanation') or '').strip()
+        detail = (explanation or 'Agent ran ' + action['action'])[:300]
+        probe = self._probe_for(run)
+        changing = may_change(action)
+        key = key or f"step:{run['steps'] + 1}:{secrets.token_hex(3)}"
+        if category is None or category == 'unknown':
+            category = ('update' if probe else 'unknown') if changing else 'read'
+        gate_action = self._gate_action(run, reply, category, key)
+        if category == 'read':   # cannot change anything outside the computer: recorded, never gated or held
+            meta = {k: gate_action[k] for k in ('category', 'channel', 'server', 'tool', 'args_redacted', 'args_hash')}
+            try:
+                eid = self.recorder.begin(sid, gate_action['op_key'], 'external', detail, probe, meta=meta)
+            except Exception as error:   # the probe could not read: record it without one, and say so
+                eid = self.sessions.effect(sid, gate_action['op_key'], 'external', 'pending', detail, meta=meta)
+                self._unverified_note(sid, run, str(error) or type(error).__name__)
+        else:
+            try:
+                decision = self.gate.begin(sid, gate_action, probe)
+            except Exception as error:
+                decision = {'decision': 'refuse', 'reason': str(error)}
+            if decision['decision'] == 'require_approval' and not approved:
+                self._ask(sid, explanation, action, decision.get('reason') or 'policy requires approval', category=category)
+                self._remember(run, reply)
+                return 'refused'
+            if decision['decision'] == 'require_approval':   # approved by the person: use the Gate's own approval ticket
+                self.gate.approve(sid, decision['effect'], 'approve')
+                decision = self.gate.begin(sid, {**gate_action, 'op_key': gate_action['op_key'] + ':run'}, probe)
+            if decision['decision'] == 'refuse':
+                if decision.get('reason') == 'Session is paused':
+                    return 'rejected' if self._halt(sid) is None else self._stopped(sid)
+                why = str(decision.get('reason'))
+                if probe and why.startswith('Time Machine unavailable'):   # fail closed: an unrecordable step is never run
+                    why = 'Northwind Supply could not be read to record the step first, so it was not run (' + why.split(': ', 1)[-1] + ')'
+                self._end(sid, 'failed', 'Time Machine refused the step: ' + why)
+                return 'failed'
+            eid = decision['effect']
+            if decision['decision'] == 'stage':   # a send waits out its hold, and can still be cancelled
+                self.chat.add(sid, 'system', f"Holding '{detail}' for {round(decision['until'] - time.time())} s before it runs; cancel it in the history to stop it.")
+                if not self.gate.wait_for_release(sid, eid, decision['until']):
+                    self._end(sid, 'stopped', 'The held step was cancelled before it ran')
+                    return 'failed'
+        run['effects'].append(eid)
+        try:
+            self.live.action(run['computer'], action)
+        except Exception as error:
+            return self._action_failed(sid, run, eid, action, error)
+        self._settle(sid, run, eid, action, probe, changing, explanation, reply)
+        return 'ok'
+
+    def _stopped(self, sid):
+        self._end(sid, 'stopped', self._halt(sid) or 'Stopped by you')
+        return 'failed'
+
+    def _action_failed(self, sid, run, eid, action, error):
+        rejected = isinstance(error, MaritimeError) and error.kind in ('rejected', 'not_found', 'auth', 'limit')
+        try:
+            if rejected:
+                self.sessions.reconcile(sid, eid, 'not_completed', 'Maritime refused the action before it ran: ' + str(error))
+            elif self.sessions.get_effect(sid, eid)['status'] == 'pending':
+                self.sessions.mark_unknown(sid, eid, 'The computer did not confirm the action; it may have run: ' + str(error))
+        except Exception:
+            pass
+        if rejected and error.kind == 'rejected':   # usually an invalid action from the model: tell it and carry on
+            run['notes'].append(f"The computer rejected your last {action['action']} action: {error.message or error}. Return a valid action.")
+            self.chat.add(sid, 'system', 'The computer rejected that action: ' + str(error)[:300])
+            return 'rejected'
+        self._end(sid, 'failed', 'Stopped by an error: ' + (str(error) or type(error).__name__))
+        return 'failed'
+
+    def _unverified_note(self, sid, run, reason):
+        with self._lock:
+            warned, run['warned'] = run['warned'], True
+        if not warned:
+            self.chat.add(sid, 'system', 'Northwind Supply could not be read, so steps are recorded as unverified and cannot be undone automatically: ' + reason[:300])
+
+    def _settle(self, sid, run, eid, action, probe, changing, explanation, reply):
+        effect = self.sessions.get_effect(sid, eid)
+        signature = json.dumps(action, sort_keys=True)
+        if effect['status'] != 'pending':
+            run['last'].append((signature, True))
+            return
+        where = (run['target'] or {}).get('host') or 'this site'
+        if not effect.get('probe'):
+            if probe:   # the store was meant to be read but could not be
+                self._mark_unknown(sid, eid, 'The store could not be read before this step, so its outcome was not observed')
+            elif changing:
+                self.sessions.complete(sid, eid, f'The computer accepted the {action["action"]}. No probe watches {where}: '
+                                                 'whether it changed anything outside the computer was not observed')
+            else:
+                self.sessions.complete(sid, eid, f'The computer accepted the {action["action"]}; a {action["action"]} cannot change anything outside the computer')
+            run['last'].append((signature, False))
+            return
+        try:
+            settled = self.recorder.settle(sid, eid, attempts=3 if changing else 1, wait=1.0)
+        except Exception as error:
+            self._mark_unknown(sid, eid, 'The store could not be read after this step: ' + (str(error) or type(error).__name__))
+            self._unverified_note(sid, run, str(error) or type(error).__name__)
+            run['last'].append((signature, True))
+            return
+        if settled['status'] == 'unknown':
+            watched = ', '.join(EVERYTHING)
+            why = (f'No change in Northwind Supply ({watched}) after this {action["action"]}, on the store the session is bound to ({where})'
+                   + ('' if host_of(reply.get('page_url')) else '; the agent did not report the page address'))
+            self.recorder.reconcile(sid, eid, 'completed', why)
+            run['last'].append((signature, False))
+            return
+        run['last'].append((signature, True))
+        appended = [e for e in self.sessions.effects(sid) if e['operation_key'] == settled['operation_key'] + ':appended']
+        own = [str((settled.get('after') or {}).get(k)) for k, role in (settled.get('changed') or {}).items() if role == 'append_only']
+        kept = [a['detail'].split('): ', 1)[-1] for a in appended] + own
+        if appended:
+            run['effects'] += [a['id'] for a in appended]
+        if kept:
+            run['irreversible_labels'][self._label_key(explanation, str(reply.get('target') or ''))] = '; '.join(kept)
+            note = 'This step also caused something Time Machine cannot undo: ' + '; '.join(kept)
+            self.chat.add(sid, 'system', note[:3900])
+            self.sessions.record(sid, 'irreversible_side_effect', {'id': eid, 'effects': kept[:5]})
+            run['notes'].append(note[:300])
+
+    def _mark_unknown(self, sid, eid, reason):
         try:
             self.sessions.mark_unknown(sid, eid, reason)
         except Exception:
             pass
-        with self._lock:
-            warned = self._runs[sid].get('warned')
-            self._runs[sid]['warned'] = True
-        if not warned:
-            self.chat.add(sid, 'system', 'Northwind Supply could not be read, so this step is recorded as unverified and cannot be undone automatically: ' + reason[:300])
 
-    def _execute_probed(self, sid, computer, detail, action):
-        """Record the action with the store probe: read the cart, run the step, settle to read it again."""
-        key = secrets.token_hex(16)
-        try:
-            eid = self.recorder.begin(sid, key, 'external', detail, CART_PROBE)
-            probed = True
-        except Exception as error:   # the store cannot be read: still run the step, but never silently untracked
-            eid, probed, why = self.sessions.effect(sid, key, 'external', 'pending', detail), False, str(error) or type(error).__name__
-        try:
-            self.live.action(computer, action)
-        except Exception as error:
-            try:
-                self.sessions.reconcile(sid, eid, 'not_completed', 'The computer rejected the action: ' + str(error))
-            except Exception:
-                pass
-            self._end(sid, 'Stopped by an error: ' + (str(error) or type(error).__name__))
-            return False
-        if not probed:
-            self._unverified(sid, eid, why)
-            return True
-        try:
-            effect = self.recorder.settle(sid, eid, attempts=3 if self._may_change_cart(action) else 1, wait=1.0)
-            if effect['status'] == 'unknown':   # the cart did not change: a read-only step, not an unresolved one
-                self.recorder.reconcile(sid, eid, 'completed', 'Northwind Supply: the cart did not change')
-        except Exception as error:
-            self._unverified(sid, eid, str(error) or type(error).__name__)
-        return True
+
+def _detail(event):
+    try:
+        value = json.loads(event['detail'])
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}

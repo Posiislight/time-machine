@@ -64,6 +64,21 @@ def _android(args):
     return 'read' if args.get('action') in ('ui_tree', 'list_apps') else 'unknown'
 
 
+COMPUTER_READS = ('screenshot', 'cursor_position', 'zoom', 'ui_tree', 'get_screen_size', 'wait', 'mouse_move', 'scroll', 'hover')
+
+
+def _computer(args):
+    """Looking, waiting, pointing and scrolling cannot change anything outside the computer; everything else may."""
+    return 'read' if isinstance(args, dict) and args.get('action') in COMPUTER_READS else 'unknown'
+
+
+def _computer_batch(args):
+    actions = (args or {}).get('actions') if isinstance(args, dict) else None
+    if isinstance(actions, list) and actions and all(_computer(a) == 'read' for a in actions):
+        return 'read'
+    return 'unknown'
+
+
 def table(server='maritime'):
     return {server: {
         'read_file': {'category': 'read', 'reads': _read_values},
@@ -82,8 +97,8 @@ def table(server='maritime'):
         'list_swarms': {'category': 'read'},
         'get_swarm': {'category': 'read'},
         'get_swarm_results': {'category': 'read'},
-        'computer': {'category': 'unknown'},
-        'computer_batch': {'category': 'unknown'},
+        'computer': {'category': _computer},              # screenshot, zoom, scroll: read; clicks, typing, keys: unknown
+        'computer_batch': {'category': _computer_batch},
     }}
 
 
