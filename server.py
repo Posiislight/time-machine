@@ -156,6 +156,8 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/ui/live/refresh':lambda:ui.live_refresh(sid),
                         '/api/ui/autorun/start':lambda:ui.autorun_start(sid,b['task'],b.get('max_steps')),
                         '/api/ui/autorun/stop':lambda:ui.autorun_stop(sid),
+                        '/api/ui/autorun/approve':lambda:ui.autorun_approve(sid,b['suggestion']),
+                        '/api/ui/autorun/dismiss':lambda:ui.autorun_dismiss(sid,b['suggestion']),
                         '/api/ui/branch':lambda:ui.create_branch(sid,b['name'],b['checkpoint'],b.get('prompt',''),b.get('mode','only')),
                         '/api/ui/compensation/propose':lambda:ui.compensation_propose(sid,b['effect'],b['text'],b.get('expected','')),
                         '/api/ui/compensation/approve':lambda:ui.compensation_approve(b['id'],b['approver'],b['decision']),
@@ -179,14 +181,10 @@ class Handler(BaseHTTPRequestHandler):
                 env.write_text('\n'.join(kept+[key+'='+os.environ.get(key,'') for key in allowed_keys])+'\n',encoding='utf-8')
                 return self.send(200,{'ok':True})
             if path=='/api/live/create': return self.send(200,Live().create(b['user'],b['os']))
+            if path=='/api/live/computers': return self.send(200,{'computers':Live().computers()})
             if path=='/api/live/capture': return self.send(200,Live().capture(b['computer']))
-            if path=='/api/live/action':
-                engine=Sessions(store)
-                resource=engine.state(b['session'])['document']['resources'].get('computer',{})
-                if resource.get('state',{}).get('id')!=b['computer']:raise ValueError('Computer does not match session')
-                eid=engine.effect(b['session'],secrets.token_hex(16),'external','pending',b.get('description','Live computer input; external outcome requires review'))
-                result=Live().action(b['computer'],b['action'])
-                return self.send(200,{'result':result,'effect':eid})
+            if path=='/api/live/action':   # the session's own computer (agent or computer resource), recorded and settled like an agent step
+                return self.send(200,runtime()['ui'].live_action(b['session'],b['computer'],b['action'],b.get('description','Live computer input chosen by you')))
             if path=='/api/live/suggest': return self.send(200,Live().suggest(b['computer'],b['task']))
             if path=='/api/effect/approve': runtime()['gate'].approve(b['session'],b['effect'],b['decision']); return self.send(200,{'ok':True})
             if path=='/api/effect/cancel': runtime()['gate'].cancel(b['session'],b['effect']); return self.send(200,{'ok':True})
@@ -205,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path=='/api/session/undo': return self.send(200,workspace.undo(b['session'],b['effect'],b['receipt'],b.get('acknowledge')))
                 if path=='/api/session/rewind': return self.send(200,workspace.rewind(b['session'],b['checkpoint'],b['receipt'],b.get('acknowledge')))
                 if path=='/api/session/start': return self.send(200,{'id':workspace.start(b['title'])})
-                if path=='/api/session/task': return self.send(200,{'id':workspace.start_task(b['title'],b['computer'])})
+                if path=='/api/session/task': return self.send(200,{'id':workspace.start_task(b['title'],b['computer'],b.get('target'))})
                 if path=='/api/session/do': return self.send(200,{'id':workspace.do(b['session'],b['description'],b['actions'],b.get('undo'),b.get('kind','change'),b.get('key'),b.get('probe'),b.get('depends_on'))})
                 if path=='/api/session/run': return self.send(200,workspace.run(b['session'],b['cmd'],b.get('external')))
                 if path=='/api/session/publish': return self.send(200,{'name':workspace.publish(b['session'],b['name'])})

@@ -35,7 +35,25 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(classifier.classify('crm', 'send_email', {}, ro, trusted=('crm',))['category'], 'send')
         self.assertEqual(classifier.classify('crm', 'delete_contact', {})['category'], 'delete')
         self.assertEqual(classifier.classify('crm', 'get_thing', {}, {'annotations': {'destructiveHint': True}})['category'], 'delete')
-        self.assertEqual(classifier.classify('crm', 'list_payments', {}, ro, trusted=('crm',))['category'], 'financial')
+        self.assertEqual(classifier.classify('crm', 'refund_payment', {}, ro, trusted=('crm',))['category'], 'financial')
+
+    def test_names_are_matched_word_by_word(self):
+        """Architecture P1-1: substring matching held reads as sends and let spending tools through."""
+        c = lambda tool: classifier.classify('crm', tool, {})['category']
+        for read in ('list_messages', 'get_message', 'read_email', 'search_emails', 'get_payment_status', 'list_transfers', 'listOrders'):
+            self.assertEqual(c(read), 'unknown', read)   # recorded, not held; only a trusted readOnlyHint makes it 'read'
+        for tool in ('place_order', 'checkout_cart', 'buy_item', 'submit_order', 'book_flight', 'payInvoice', 'transfer_funds', 'refund'):
+            self.assertEqual(c(tool), 'financial', tool)
+        for tool in ('send_email', 'post_tweet', 'reply_to_thread', 'forward_message'):
+            self.assertEqual(c(tool), 'send', tool)
+        for tool in ('drop_table', 'delete_contact', 'purge_cache'):
+            self.assertEqual(c(tool), 'delete', tool)
+        for tool in ('archive_message', 'label_message', 'transfer_file', 'discard_draft', 'execute_sql'):
+            self.assertEqual(c(tool), 'unknown', tool)
+        self.assertEqual(c('share_document'), 'publish')
+
+    def test_read_verb_still_obeys_a_destructive_annotation(self):
+        self.assertEqual(classifier.classify('crm', 'get_and_clear', {}, {'annotations': {'destructiveHint': True}})['category'], 'delete')
 
     def test_nothing_known_is_unknown(self):
         self.assertEqual(classifier.classify('crm', 'frobnicate', {}), {'category': 'unknown', 'confidence': 'unknown', 'resources': [], 'pattern_id': None})

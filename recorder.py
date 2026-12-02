@@ -8,6 +8,12 @@ import time
 import probes
 
 
+def appended_detail(detail, keys, after):
+    """'Set address: side effect, cannot be undone: Email to x: Delivery address changed to Warehouse B'."""
+    shown = '; '.join(str(after.get(k)) for k in keys[:3]) + (f' and {len(keys) - 3} more' if len(keys) > 3 else '')
+    return f'{detail}: side effect seen ({len(keys)} new entr{"y" if len(keys) == 1 else "ies"}): {shown}'[:500]
+
+
 class Recorder:
     def __init__(self, sessions, adapters, sleep=time.sleep):
         self.sessions, self.adapters, self.sleep = sessions, adapters, sleep
@@ -65,8 +71,8 @@ class Recorder:
         appended = [k for k in changed if roles[k] == 'append_only']
         rest = [k for k in changed if roles[k] != 'append_only']
         if appended and rest and effect['kind'] not in ('message', 'payment'):
-            child = self.sessions.effect(sid, effect['operation_key'] + ':appended', adapter.appended_kind(), 'completed',
-                                         f"{effect['detail']}: {len(appended)} new entries", None, probe,
+            child = self.sessions.effect(sid, effect['operation_key'] + ':appended', adapter.appended_kind(appended), 'completed',
+                                         appended_detail(effect['detail'], appended, after), None, probe,
                                          {k: before[k] for k in appended if k in before}, [effect['operation_key']], None)
             self.sessions.observe(sid, child, after, {k: roles[k] for k in appended})
             changed = rest

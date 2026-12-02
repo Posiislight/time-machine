@@ -68,3 +68,50 @@ class SuggestParsingTests(unittest.TestCase):
         system = seen[0]['messages'][0]['content']
         for word in ('ctrl+Home', 'Return', 'more than twice', 'JSON object only'):
             self.assertIn(word, system)
+
+
+class MaritimeErrorTests(unittest.TestCase):
+    def call(self, code, body, path='/x', retry=False):
+        import io, urllib.error
+        calls = []
+        def fake(req, timeout=0):
+            calls.append(req)
+            raise urllib.error.HTTPError(req.full_url, code, 'err', {}, io.BytesIO(body))
+        with patch.dict('os.environ', {'MARITIME_API_KEY': 'k'}), patch('live.urllib.request.urlopen', side_effect=fake):
+            try:
+                Live(sleep=lambda s: None).request(path, retry=retry)
+            except ValueError as error:
+                return error, calls
+
+    def test_machine_limit_keeps_maritimes_message(self):
+        """Reliability §4.7: 'You have 5 machines awake' was shown as 'check your key, plan and computer access'."""
+        error, _ = self.call(429, b'{"error":"You have 5 machines awake. Your plan permits 5."}')
+        self.assertEqual((error.status, error.kind), (429, 'limit'))
+        self.assertIn('5 machines awake', str(error))
+        self.assertNotIn('Check your key', str(error))
+
+    def test_kinds(self):
+        from live import MaritimeError
+        self.assertEqual(self.call(422, b'{"detail":[{"msg":"bad coordinate"}]}')[0].kind, 'rejected')
+        self.assertIn('bad coordinate', str(self.call(422, b'{"detail":[{"msg":"bad coordinate"}]}')[0]))
+        self.assertEqual(self.call(401, b'')[0].kind, 'auth')
+        self.assertEqual(self.call(404, b'not here')[0].kind, 'not_found')
+        error, calls = self.call(502, b'<html>bad gateway</html>')
+        self.assertEqual((error.kind, len(calls), error.message), ('unavailable', 1, ''))
+        self.assertIsInstance(error, MaritimeError)
+
+    def test_only_reads_are_retried_on_gateway_errors(self):
+        self.assertEqual(len(self.call(502, b'', retry=True)[1]), 3)
+        self.assertEqual(len(self.call(503, b'', retry=False)[1]), 1)
+        self.assertEqual(len(self.call(422, b'', retry=True)[1]), 1)
+
+    def test_actions_are_never_retried(self):
+        import io, urllib.error
+        calls = []
+        def fake(req, timeout=0):
+            calls.append(req)
+            raise urllib.error.HTTPError(req.full_url, 502, 'err', {}, io.BytesIO(b''))
+        with patch.dict('os.environ', {'MARITIME_API_KEY': 'k'}), patch('live.urllib.request.urlopen', side_effect=fake):
+            with self.assertRaises(ValueError):
+                Live(sleep=lambda s: None).action('valid', {'action': 'left_click', 'coordinate': [1, 1]})
+        self.assertEqual(len(calls), 1)

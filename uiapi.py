@@ -191,7 +191,8 @@ class UiApi:
     def auto(self):
         with self._lock:
             if self._auto is None:
-                self._auto = AutoRun(self.rt['sessions'], self.rt['control'], self.rt['chat'], live=self._live, adapters=self.rt.get('adapters'))
+                self._auto = AutoRun(self.rt['sessions'], self.rt['control'], self.rt['chat'], live=self._live, adapters=self.rt.get('adapters'),
+                                     gate=self.rt.get('gate'))
             return self._auto
 
     @property
@@ -885,9 +886,17 @@ class UiApi:
 
     # -- auto-run: the agent works through a live task on its own ------------------------------
     def autorun_start(self, sid, task, max_steps=None):
-        status = self.auto.start(sid, task, max_steps)
-        self.rt['sessions'].record(sid, 'session_autorun_started', {})
-        return status
+        return self.auto.start(sid, task, max_steps)   # records session_autorun_started with the task and its target
+
+    def autorun_approve(self, sid, suggestion):
+        return self.auto.approve(sid, suggestion)
+
+    def autorun_dismiss(self, sid, suggestion):
+        return self.auto.dismiss(sid, suggestion)
+
+    def live_action(self, sid, computer, action, description):
+        """A step the person chose, recorded and checked like an agent step. Not for agent suggestions: use autorun_approve."""
+        return {'outcome': self.auto.manual(sid, computer, action, description)}
 
     def autorun_stop(self, sid):
         return self.auto.stop(sid)

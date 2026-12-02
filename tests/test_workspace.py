@@ -130,3 +130,27 @@ class WorkspaceTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StartTaskTargetTests(unittest.TestCase):
+    def test_task_session_is_bound_to_the_site_it_names(self):
+        import tempfile
+        from core import Store
+        from sessions import Sessions
+        from workspace import Workspace
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            try:
+                ws = Workspace(Sessions(store), client=object(), probes={})
+                cid = '11111111-2222-3333-4444-555555555555'
+                sid = ws.start_task('Open https://shop.test/cart and set pens to 12', cid)
+                state = ws.sessions.state(sid)['document']['resources']['agent']['state']
+                self.assertEqual(state['target'], {'url': 'https://shop.test/cart', 'host': 'shop.test'})
+                other = ws.start_task('Reorder', cid, 'https://given.test/')
+                self.assertEqual(ws.sessions.state(other)['document']['resources']['agent']['state']['target']['host'], 'given.test')
+                with self.assertRaises(ValueError):
+                    ws.start_task('Reorder', cid, 'not a url')
+                plain = ws.start_task('Reorder paper', cid)
+                self.assertNotIn('target', ws.sessions.state(plain)['document']['resources']['agent']['state'])
+            finally:
+                store.close()

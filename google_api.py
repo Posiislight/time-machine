@@ -81,7 +81,7 @@ class GmailProbe(GoogleProbe):
     def role(self, key, before_value, after_value):
         return 'append_only' if before_value is None and 'SENT' in (after_value or []) else 'state'
 
-    def appended_kind(self):
+    def appended_kind(self, keys=None):
         return 'message'
 
     def restore(self, target, before, current):

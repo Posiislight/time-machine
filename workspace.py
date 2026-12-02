@@ -120,12 +120,18 @@ class Workspace:
             return name
 
     # -- tasks done on a Maritime computer (a desktop an agent clicks through) --------------
-    def start_task(self, title, computer):
+    def start_task(self, title, computer, target=None):
+        """A session for one computer, bound to the site the task names (or the URL given): the agent may act only there."""
         if not isinstance(computer, str) or not COMPUTER.match(computer):
             raise ValueError('Invalid computer ID')
         if not isinstance(title, str) or not title.strip():
             raise ValueError('Give the task a name')
-        sid = self.sessions.create(title.strip()[:120], {'agent': {'recovery': 'logical', 'state': {'computer': computer, 'step': 'Ready'}}})
+        import autorun   # lazy: autorun is on the dashboard plane and imports this module's neighbours
+        bound = autorun.target_from(target) if target else autorun.target_from(title)
+        if target and not bound:
+            raise ValueError('The target must be an http(s) URL')
+        state = {'computer': computer, 'step': 'Ready', **({'target': bound} if bound else {})}
+        sid = self.sessions.create(title.strip()[:120], {'agent': {'recovery': 'logical', 'state': state}})
         self.sessions.checkpoint(sid, 'Before the task')
         return sid
 
