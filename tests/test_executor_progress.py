@@ -50,7 +50,7 @@ class ProgressTests(unittest.TestCase):
     def test_emits_started_and_step_events(self):
         out = self.run_plan()
         self.assertIsNone(out['interrupted'])
-        self.assertEqual(self.events('recovery_started'), [{'total': 2}])
+        self.assertEqual(self.events('recovery_started'), [{'total': 2, 'checkpoint': None}])
         steps = self.events('recovery_step')
         self.assertEqual([s['state'] for s in steps][::2], ['running', 'running'])
         self.assertEqual(len(steps), 4)

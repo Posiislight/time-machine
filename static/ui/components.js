@@ -206,11 +206,41 @@ const label = (x, y, text, cls = '', anchor = 'start') => {
   return el;
 };
 
-function whereText(effects, here) {
+const two = n => String(n).padStart(2, '0');
+const hhmm = iso => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : [d.getHours(), d.getMinutes(), d.getSeconds()].map(two).join(':'); };
+
+/** Plain words for a move: "Rewound to C1", "Rolled back #06, #09", "Rolled forward to C2", "Rolled forward #10, #11". */
+export function rewindText(r) {
+  const forward = r.kind === 'forward';
+  if (r.checkpoint) return (forward ? 'Rolled forward to ' : 'Rewound to ') + r.checkpoint;
+  const list = r.steps.slice(0, 4).map(n => '#' + two(n)).join(', ') + (r.steps.length > 4 ? ` +${r.steps.length - 4}` : '');
+  return (forward ? 'Rolled forward ' : 'Rolled back ') + list;
+}
+
+function whereText(effects, here, rewind) {
   if (!effects.length) return 'Nothing has happened yet.';
-  if (here < 0) return 'You are at the start: no step is in effect.';
+  const back = rewind ? `${rewindText(rewind)}${rewind.time ? ' at ' + hhmm(rewind.time) : ''} · ` : '';
+  if (here < 0) return back + 'You are at the start: no step is in effect.';
   const e = effects[here], later = effects.length - 1 - here;
-  return `You are at step #${String(here + 1).padStart(2, '0')}: ${e.title || e.description}` + (later > 0 ? ` · ${later} later step${later === 1 ? '' : 's'} not in effect (undone)` : '');
+  return back + `You are at step #${two(here + 1)}: ${e.title || e.description}` + (later > 0 ? ` · ${later} later step${later === 1 ? '' : 's'} not in effect (undone)` : '');
+}
+
+/** A curved arrow below the main line: back from where a rollback started to the point it went back to, or forward from
+ *  just before the first step a roll forward put back to the last one. */
+function rewindArc(svg, r, X, strong, depth) {
+  const forward = r.kind === 'forward', at = n => (n > 0 ? X(n - 1) : 100);
+  const fromX = forward ? at(Math.min(r.from, r.steps[0] - 1)) : at(r.from), toX = at(r.target);
+  const top = Y_MAIN + 28, low = Y_MAIN + 34 + depth, w = strong ? 2 : 1.25;
+  const colour = !strong ? 'var(--tx-3)' : forward ? 'var(--ok)' : 'var(--warn)';
+  const n = r.steps.length;
+  const text = `${forward ? '↷' : '↶'} ${rewindText(r)}${r.checkpoint ? ` · ${n} step${n === 1 ? '' : 's'} ${forward ? 'put back' : 'undone'}` : ''}${r.time ? ' · ' + hhmm(r.time) : ''}`;
+  const g = s('g', { class: 'tl-rewind' + (strong ? ' current' : ''), role: 'img', 'aria-label': text },
+    s('title', null, text),
+    s('path', { d: `M ${fromX} ${top} C ${fromX} ${low} ${toX} ${low} ${toX} ${top + 6}`, fill: 'none', stroke: colour, 'stroke-width': w, 'stroke-dasharray': strong ? '' : '4 3' }),
+    s('path', { d: `M ${toX - 5} ${top + 10} L ${toX} ${top + 2} L ${toX + 5} ${top + 10}`, fill: 'none', stroke: colour, 'stroke-width': w, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+  if (strong) g.appendChild(label(forward ? Math.max((fromX + toX) / 2, fromX + 90) : Math.max((fromX + toX) / 2, toX + 80), low + 6, text,
+    (forward ? 'tl-ok' : 'tl-warn') + ' tl-sans', 'middle'));
+  svg.appendChild(g);
 }
 
 /**
@@ -264,11 +294,14 @@ export function timeline(checkpoints, effects, branches, now, opts = {}) {
     // main line: solid up to where the world is now, dashed and shaded after it (those steps are not in effect)
     const here = opts.position === undefined || opts.position === null ? positionIndex(effects, reverted) : opts.position - 1;
     const hereX = X(here), endX = X(Math.max(effects.length - 1, 0)) + 20;
+    const rewinds = (opts.rewinds || []).filter(r => r.from <= effects.length && r.steps.every(n => n <= effects.length));
+    const rewound = rewinds.find(r => r.latest && r.current) || null;   // the rollback or roll forward that put the world where it is now
     if (here < effects.length - 1) {
       const from = hereX + step / 2;
       svg.appendChild(s('rect', { x: from, y: 0, width: Math.max(width - from, 0), height: 168, fill: 'rgba(0,0,0,.38)', class: 'tl-shade' }));
-      svg.appendChild(label(from + 8, 160, 'after this point: not in effect', 'tl-faint tl-sans'));
+      if (!rewound) svg.appendChild(label(from + 8, 160, 'after this point: not in effect', 'tl-faint tl-sans'));
     }
+    rewinds.forEach((r, k) => rewindArc(svg, r, X, r === rewound, r === rewound ? 10 : Math.min(k, 3) * 3));
     if (here >= 0) svg.appendChild(s('path', { d: `M 100 ${Y_MAIN} L ${hereX} ${Y_MAIN}`, stroke: 'var(--info)', 'stroke-width': 2, fill: 'none' }));
     svg.appendChild(s('path', { d: `M ${Math.max(hereX, 100)} ${Y_MAIN} L ${Math.max(endX, hereX)} ${Y_MAIN}`, stroke: 'var(--line-2)', 'stroke-width': 2, 'stroke-dasharray': '3 3', fill: 'none' }));
     effects.forEach((e, i) => {
@@ -299,14 +332,29 @@ export function timeline(checkpoints, effects, branches, now, opts = {}) {
       if (at === here) {
         svg.appendChild(s('rect', { x: hereX - 1.5, y: 20, width: 3, height: 148, fill: 'var(--info)' }));
         pill(hereX, 18, 124, 'NOW · you are here', 'var(--info)');
+      } else if (rewound && rewound.kind !== 'forward' && rewound.from - 1 === at) {
+        const fromX = X(rewound.from - 1);
+        svg.appendChild(s('rect', { x: fromX - 1, y: 20, width: 2, height: 148, fill: '#fff', opacity: .3 }));   // the arc below starts here
+        svg.appendChild(s('rect', { x: hereX - 1.5, y: 20, width: 3, height: 148, fill: 'var(--info)' }));
+        pill(hereX, 18, 96, 'YOU ARE HERE', 'var(--info)');
       } else {
         svg.appendChild(s('rect', { x: X(at) - 1, y: 20, width: 2, height: 148, fill: '#fff', opacity: .55 }));
         pill(X(at), 36, 36, 'NOW', '#fff');
         svg.appendChild(s('rect', { x: hereX - 1.5, y: 20, width: 3, height: 148, fill: 'var(--info)' }));
         pill(hereX, 18, 96, 'YOU ARE HERE', 'var(--info)');
       }
+      if (rewound) {   // where the rollback went back to, or where the roll forward reached
+        const landX = rewound.target > 0 ? X(rewound.target - 1) : 100, forward = rewound.kind === 'forward';
+        const colour = forward ? 'var(--ok)' : 'var(--warn)';
+        const text = forward ? (rewound.checkpoint ? `↷ FORWARD TO ${rewound.checkpoint}` : '↷ ROLLED FORWARD TO HERE')
+          : (rewound.checkpoint ? `↶ REWOUND TO ${rewound.checkpoint}` : '↶ ROLLED BACK TO HERE');
+        svg.appendChild(s('rect', { x: landX - 1, y: 38, width: 2, height: 48, fill: colour }));
+        pill(Math.max(landX, 82), 36, forward && !rewound.checkpoint ? 156 : 140, text, colour);
+      }
     } else svg.appendChild(label(X0, Y_MAIN, 'Nothing has happened yet', 'tl-faint tl-sans'));
-    where.textContent = whereText(effects, here);
+    where.textContent = whereText(effects, here, rewound);
+    where.classList.toggle('rewound', !!rewound && rewound.kind !== 'forward');
+    where.classList.toggle('forwarded', !!rewound && rewound.kind === 'forward');
     if (lanes.alt > 1) { svg.setAttribute('height', 184); svg.setAttribute('viewBox', `0 0 ${width} 184`); }
     clear(track).appendChild(svg);
     zoomLabel.textContent = (Math.round(zoom * 10) / 10) + '×';

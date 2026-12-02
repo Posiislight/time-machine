@@ -74,7 +74,9 @@ export async function rollbackScreen({ params, query }) {
 
   const left = h('div', { class: 'rb-left' },
     h('div', { class: 'rb-sec-head' }, h('span', { class: 'eyebrow' }, 'Will be reversed · runs in this order'), h('span', { class: 'faint' }, 'Independent actions are kept')),
-    steps.length ? h('ol', { class: 'seq-list' }, steps) : h('p', { class: 'muted' }, 'Nothing needs to be reversed: the actions in this range have already been undone or only read data.'),
+    steps.length ? h('ol', { class: 'seq-list' }, steps) : h('div', null, h('p', { class: 'muted' }, 'Nothing needs to be reversed: the actions in this range have already been undone or only read data.'),
+      target ? h('button', { type: 'button', class: 'link', on: { click: () => go('/s/' + id + '/forward?checkpoint=' + encodeURIComponent(query.checkpoint)) } },
+        `Roll forward to C${target.ordinal} instead`) : null),
     unchanged, irreversible);
 
   // ---- right column: expected state ------------------------------------------------------------------------------------
@@ -111,7 +113,7 @@ export async function rollbackScreen({ params, query }) {
   const actions = () => [
     { label: 'Cancel', kind: 'ghost' },
     ...(target && !query.onto ? [{ label: 'Rewind & create branch', icon: 'git-branch-plus', onClick: () => { go('/s/' + id + '/branches?checkpoint=' + encodeURIComponent(query.checkpoint)); return 'quiet'; } }] : []),
-    { label: 'Confirm rollback', kind: 'primary', icon: 'history', disabled: busy || plan.blocked || !view.steps.length || needsApproval() > 0, onClick: confirm },
+    { label: busy ? 'Starting rollback…' : 'Confirm rollback', kind: 'primary', icon: busy ? 'loader-circle' : 'history', disabled: busy || plan.blocked || !view.steps.length || needsApproval() > 0, onClick: confirm },
   ];
   function refreshFoot() { if (dialog) dialog.setActions(actions()); }
 

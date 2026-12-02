@@ -117,7 +117,7 @@ export async function selectiveScreen({ params, query }) {
   const refreshPlan = () => {
     const p = S.preview;
     const pending = p ? p.view.steps.filter(x => x.needs_approval && !S.approvals.has(x.id)).length : 0;
-    const confirmButton = button('Confirm selective rollback', { kind: 'primary', icon: 'history', disabled: S.busy || !p || p.plan.blocked || !p.view.steps.length || pending > 0, onClick: confirm });
+    const confirmButton = button(S.busy ? 'Starting rollback…' : 'Confirm selective rollback', { kind: 'primary', icon: S.busy ? 'loader-circle' : 'history', disabled: S.busy || !p || p.plan.blocked || !p.view.steps.length || pending > 0, onClick: confirm });
     const body = !S.selected.size ? h('div', { class: 'sel-empty' }, emptyState('Choose the actions to undo. Dependents are added automatically.', 'list-checks'))
       : !p ? h('div', { class: 'sel-empty' }, S.error ? h('p', { class: 'inline-error pad' }, S.error) : emptyState('Planning…', 'loader-circle'))
         : (() => {

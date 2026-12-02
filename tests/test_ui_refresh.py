@@ -330,5 +330,126 @@ class PositionTests(Base):
         self.assertEqual((pos['seq'], pos['effect'], pos['checkpoint']), (1, a, cp))
 
 
+class RewindTests(Base):
+    def shipping(self, sid, key='s'):
+        return self.probed(sid, key, 'r', cart(), cart(**{'store:cart:shipping': 'Next-day'}), {'store:cart:shipping': 'state'})
+
+    def rewinds(self, sid):
+        return self.ui.session(sid)['rewinds']
+
+    def test_no_rewind_before_any_undo(self):
+        sid = self.sessions.create('Live', COMPUTER)
+        self.paper(sid)
+        self.assertEqual(self.rewinds(sid), [])
+
+    def test_undoing_the_newest_steps_moves_back_from_where_you_were(self):
+        sid = self.sessions.create('Live', COMPUTER)
+        self.read_only(sid)
+        b, c = self.paper(sid), self.shipping(sid)
+        self.go(sid, [c, b])
+        [r] = self.rewinds(sid)
+        self.assertEqual((r['from'], r['to'], r['target'], r['steps'], r['current'], r['latest']), (3, 1, 1, [2, 3], True, True))
+        self.assertEqual(r['titles'], ['Changed Paper quantity 10 → 100', 'Set Shipping to Next-day'])
+        self.assertTrue(r['time'])
+
+    def test_undoing_a_middle_step_is_a_rollback_that_keeps_the_newest_step(self):
+        sid = self.sessions.create('Live', COMPUTER)
+        b = self.paper(sid)
+        self.shipping(sid)
+        self.go(sid, [b])
+        [r] = self.rewinds(sid)
+        self.assertEqual((r['from'], r['to'], r['target'], r['steps']), (2, 2, 0, [1]))
+
+    def test_each_recovery_run_is_its_own_rollback(self):
+        sid = self.sessions.create('Live', COMPUTER)
+        b, c = self.paper(sid), self.shipping(sid)
+        self.go(sid, [b])
+        self.go(sid, [c])
+        first, second = self.rewinds(sid)
+        self.assertEqual((first['steps'], first['latest'], first['current']), ([1], False, True))
+        self.assertEqual((second['steps'], second['latest'], second['current'], second['to']), ([2], True, True, 0))
+
+    def test_a_rollback_stops_being_current_once_the_agent_acts_again(self):
+        sid = self.sessions.create('Live', COMPUTER)
+        self.read_only(sid)
+        b = self.paper(sid)
+        self.go(sid, [b])
+        self.shipping(sid)
+        [r] = self.rewinds(sid)
+        self.assertEqual((r['from'], r['to'], r['current']), (2, 1, False))
+
+    def test_a_rewind_to_a_checkpoint_names_it(self):
+        sid = self.sessions.create('Live', COMPUTER)
+        cp = self.sessions.checkpoint(sid, 'Before the task')
+        b = self.paper(sid)
+        self.sessions.record(sid, 'recovery_started', {'total': 1, 'checkpoint': cp})
+        self.sessions.mark_undone(sid, b, 'checked')
+        [r] = self.rewinds(sid)
+        self.assertEqual((r['from'], r['to'], r['target'], r['checkpoint'], r['checkpoint_id']), (1, 0, 0, 'C1', cp))
+
+
+class ForwardApiTests(Base):
+    """Roll forward through the UI API: preview, run in the background, and the move it leaves on the timeline."""
+    def setUp(self):
+        super().setUp()
+        from fakes import FakeProbe
+        self.world = FakeProbe(world=cart(), roles={'store:cart:total': 'derived'})
+        self.rt['adapters'] = {'store': self.world}
+
+    def shipping(self, sid, key='s'):
+        return self.probed(sid, key, 'r', cart(), cart(**{'store:cart:shipping': 'Next-day'}), {'store:cart:shipping': 'state'})
+
+    def forward(self, sid, checkpoint=None, effects=None):
+        receipt = self.ui.forward_preview(sid, checkpoint, effects)['plan']['receipt']
+        out = self.ui.forward_start(sid, receipt, checkpoint, effects)
+        self.ui._forwards[sid]['thread'].join(10)
+        return out
+
+    def test_preview_lists_steps_and_checkpoints_to_go_forward_to(self):
+        sid = self.sessions.create('Live', COMPUTER)
+        cp = self.sessions.checkpoint(sid, 'Start')
+        c = self.shipping(sid)
+        self.go(sid, [c])
+        view = self.ui.forward_preview(sid)['view']
+        self.assertEqual([(s['seq'], s['source'], s['title']) for s in view['steps']], [(1, 'native', 'Set Shipping to Next-day')])
+        self.assertEqual(view['runnable'], 1)
+        self.assertEqual(view['targets'], [])   # C1 sits before every undone step: nothing to put back before it
+        self.assertEqual(self.ui.forward_preview(sid, None, [c])['view']['steps'][0]['how'], 'store:cart:shipping ← Next-day')
+        del cp
+
+    def test_roll_forward_puts_the_step_back_and_marks_the_timeline(self):
+        sid = self.sessions.create('Live', COMPUTER)
+        self.read_only(sid)
+        c = self.shipping(sid)
+        self.go(sid, [c])
+        self.assertFalse(self.ui.session(sid)['forwarding'])
+        out = self.forward(sid)
+        self.assertTrue(out['started'])
+        self.assertEqual(self.world.world['store:cart:shipping'], 'Next-day')
+        data = self.ui.session(sid)
+        self.assertEqual(next(e['status'] for e in data['effects'] if e['id'] == c), 'completed')
+        self.assertEqual(data['position']['seq'], 2)
+        back, fwd = data['rewinds']
+        self.assertEqual((back['kind'], back['latest']), ('back', False))
+        self.assertEqual((fwd['kind'], fwd['from'], fwd['to'], fwd['target'], fwd['steps'], fwd['current'], fwd['latest']),
+                         ('forward', 1, 2, 2, [2], True, True))
+        result = self.ui.forward_result(sid)
+        self.assertEqual((result['running'], result['error'], result['result']['state']), (False, None, 'Confirmed restored'))
+        self.assertEqual([s['state'] for s in result['steps']], ['Confirmed restored'])
+        self.assertIn('redone', [e['kind'] for e in self.ui.audit(sid)['events']])
+
+    def test_a_blocked_roll_forward_reports_why(self):
+        sid = self.sessions.create('Live', COMPUTER)
+        c = self.shipping(sid)
+        self.go(sid, [c])
+        receipt = self.ui.forward_preview(sid)['plan']['receipt']
+        self.world.world['store:cart:shipping'] = 'Pickup'   # changed after the rollback
+        self.ui.forward_start(sid, receipt)
+        self.ui._forwards[sid]['thread'].join(10)
+        result = self.ui.forward_result(sid)
+        self.assertIn('Session changed', result['error'])
+        self.assertEqual(self.world.world['store:cart:shipping'], 'Pickup')
+
+
 if __name__ == '__main__':
     unittest.main()

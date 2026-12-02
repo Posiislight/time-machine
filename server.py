@@ -27,6 +27,7 @@ if (BASE/'.env').exists():
     for line in (BASE/'.env').read_text(encoding='utf-8-sig').splitlines():
         if '=' in line and not line.lstrip().startswith('#'):
             k,v=line.split('=',1);os.environ.setdefault(k.strip(),v.strip().strip('"').strip("'"))
+PORT=int(os.environ.get('TIME_MACHINE_PORT') or 8765)
 store=Store(Path(os.environ.get('TIME_MACHINE_DATA') or BASE/'data')); token=os.environ.get('TIME_MACHINE_TOKEN','').strip() or secrets.token_urlsafe(32); active=set(); errors={}; guard=threading.Lock()
 for old in store.list_runs():
     if old['status']=='running': store.status(old['id'],'interrupted')
@@ -81,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
         for k,v in (headers or {}).items(): self.send_header(k,v)
         self.end_headers();self.wfile.write(data)
     def allowed(self):
-        return self.headers.get('Host') in ('127.0.0.1:8765','localhost:8765')
+        return self.headers.get('Host') in (f'127.0.0.1:{PORT}',f'localhost:{PORT}')
     STATIC_TYPES={'html':'text/html; charset=utf-8','js':'text/javascript; charset=utf-8','css':'text/css; charset=utf-8','woff2':'font/woff2','svg':'image/svg+xml','png':'image/png'}
     def static(self,rel):
         """Serves files under static/ only: no traversal, no encoded characters, allowlisted extensions."""
@@ -120,7 +121,9 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/ui/live/frame':lambda:ui.live_frame(sid),'/api/ui/branches':lambda:ui.branches(sid),
                         '/api/ui/compare':lambda:ui.compare(sid,one('a'),one('b')),
                         '/api/ui/demo/scenarios':lambda:ui.demo_scenarios(),'/api/ui/audit':lambda:ui.audit(sid),'/api/ui/autorun/status':lambda:ui.autorun_status(sid),
-                        '/api/ui/rollback/preview':lambda:ui.rollback_preview(sid,q.get('checkpoint',[None])[0],[x for x in q.get('effects',[''])[0].split(',') if x] or None)}
+                        '/api/ui/rollback/preview':lambda:ui.rollback_preview(sid,q.get('checkpoint',[None])[0],[x for x in q.get('effects',[''])[0].split(',') if x] or None),
+                        '/api/ui/forward/preview':lambda:ui.forward_preview(sid,q.get('checkpoint',[None])[0],[x for x in q.get('effects',[''])[0].split(',') if x] or None),
+                        '/api/ui/forward/result':lambda:ui.forward_result(sid)}
                 if u.path in routes: return self.send(200,routes[u.path]())
                 return self.send(404,{'error':'Not found'})
             if u.path in ('/','/ui'): return self.send(200,(BASE/'static'/'ui.html').read_bytes(),'text/html; charset=utf-8')
@@ -148,6 +151,7 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/ui/session/stop':lambda:ui.stop(sid),'/api/ui/session/pause-step':lambda:ui.pause_after_step(sid),
                         '/api/ui/session/abort':lambda:ui.abort(sid),
                         '/api/ui/recovery/start':lambda:ui.recovery_start(sid,b['receipt'],b.get('approvals') or [],b.get('checkpoint'),b.get('effects')),
+                        '/api/ui/forward/start':lambda:ui.forward_start(sid,b['receipt'],b.get('checkpoint'),b.get('effects')),
                         '/api/ui/chat':lambda:ui.chat(sid,b['text']),
                         '/api/ui/live/refresh':lambda:ui.live_refresh(sid),
                         '/api/ui/autorun/start':lambda:ui.autorun_start(sid,b['task'],b.get('max_steps')),
@@ -226,7 +230,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200,result)
         except (ValueError,KeyError,OSError) as e:self.send(400,{'error':str(e)})
 if __name__=='__main__':
-    print('Time Machine: http://127.0.0.1:8765 — Ctrl+C to stop',flush=True)
-    if os.environ.get('NO_BROWSER')!='1':threading.Timer(.8,lambda:webbrowser.open('http://127.0.0.1:8765')).start()
+    print(f'Time Machine: http://127.0.0.1:{PORT} — Ctrl+C to stop',flush=True)
+    if os.environ.get('NO_BROWSER')!='1':threading.Timer(.8,lambda:webbrowser.open(f'http://127.0.0.1:{PORT}')).start()
     print('Cancelled held sends from the last run:',Sessions(store).cancel_held('Cancelled: Time Machine restarted during hold'),flush=True)
-    ThreadingHTTPServer(('127.0.0.1',8765),Handler).serve_forever()
+    ThreadingHTTPServer(('127.0.0.1',PORT),Handler).serve_forever()

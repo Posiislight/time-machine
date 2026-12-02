@@ -183,7 +183,7 @@ export async function recoveryScreen({ params, query }) {
       : S.mode === 'error' ? [h('div', { class: 'rec-empty' }, callout('bad', 'The recovery did not run', S.result.error, 'triangle-alert'), button('Back to the workspace', { onClick: () => go('/s/' + id) }))]
       : [h('div', { class: 'rec-empty' }, emptyState('No recovery has run for this session yet.', 'history'), button('Back to the workspace', { onClick: () => go('/s/' + id) }))];
     mount(main, body);
-    mount(tl, timeline(s.checkpoints, effects(), s.branches, null, { reverted: undone(), position: s.position && s.position.seq, onSelect: e => go('/s/' + id + '?a=' + e.id) }));
+    mount(tl, timeline(s.checkpoints, effects(), s.branches, null, { reverted: undone(), position: s.position && s.position.seq, rewinds: s.rewinds, onSelect: e => go('/s/' + id + '?a=' + e.id) }));
     S.json = JSON.stringify([S.mode, s, S.progress, S.result && S.result.report, S.frame, S.audit.length]);
   }
 
@@ -201,11 +201,21 @@ export async function recoveryScreen({ params, query }) {
     } catch (e) { S.error = e.message; }
   }
 
-  await load();
-  if (S.mode === 'progress') await pollFrame();
-  render();
-  const timer = setInterval(() => { if (!document.hidden && !S.accepting) tick(); }, 1000);
+  // Show that the rollback is under way at once; the first read (and a live frame) can take a few seconds.
+  mount(main, h('div', { class: 'rec-empty' }, h('div', { class: 'rolling', role: 'status', 'aria-live': 'polite' },
+    h('span', { class: 'spin' }, icon('loader-circle', 18, 'var(--info)')),
+    h('div', { class: 'outcome-text' }, h('strong', null, query.run ? 'Rolling back…' : 'Loading the recovery…'),
+      h('span', null, query.run ? 'Preparing the steps. This page updates as each one is reversed and checked.' : 'Reading the latest recovery run.')),
+    h('span', { class: 'bar', 'aria-hidden': 'true' }))));
+  let loaded = false;
+  const first = (async () => {
+    try { await load(); if (S.mode === 'progress') await pollFrame(); render(); }
+    catch (e) { mount(main, h('div', { class: 'rec-empty' }, callout('bad', 'Could not read the recovery', e.message, 'triangle-alert'), button('Back to the workspace', { onClick: () => go('/s/' + id) }))); }
+    loaded = true;
+  })();
+  const timer = setInterval(() => { if (loaded && !document.hidden && !S.accepting) tick(); }, 1000);
   const screen = h('div', { class: 'ws rec' }, left, h('div', { class: 'ws-main' }, main, tl));
   screen.cleanup = () => clearInterval(timer);
+  void first;
   return screen;
 }

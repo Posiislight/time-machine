@@ -28,7 +28,7 @@ class Executor:
         for eid in plan['cancel']:
             self.gate.cancel(sid, eid)
         results, interrupted = [], None
-        self.sessions.record(sid, 'recovery_started', {'total': len(plan['steps'])})
+        self.sessions.record(sid, 'recovery_started', {'total': len(plan['steps']), 'checkpoint': checkpoint})
         for step in plan['steps']:
             if self.control and self.control.get(sid)['abort']:
                 interrupted = 'aborted'
