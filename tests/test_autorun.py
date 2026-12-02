@@ -416,6 +416,16 @@ class AutoRunTests(unittest.TestCase):
         self.assertEqual(ui.autorun_stop(self.sid)['steps'], 1)
         self.assertTrue(any(e['kind'] == 'session_autorun_started' for e in self.sessions.state(self.sid)['events']))
 
+    def test_two_sessions_cannot_drive_one_computer(self):
+        run = self.make([click(x=i) for i in range(5)])
+        self.control.set(self.sid, 'paused')
+        run.start(self.sid, 'task')
+        other = self.sessions.create('Other', RES)
+        with self.assertRaisesRegex(ValueError, 'Another session'):
+            run.start(other, 'task')
+        run.stop(self.sid)
+        run.wait(self.sid)
+
 
 if __name__ == '__main__':
     unittest.main()

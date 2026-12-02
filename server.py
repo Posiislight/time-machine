@@ -180,7 +180,9 @@ class Handler(BaseHTTPRequestHandler):
                 kept=[l for l in (env.read_text(encoding='utf-8-sig').splitlines() if env.exists() else []) if l.split('=',1)[0].strip() not in allowed_keys]
                 env.write_text('\n'.join(kept+[key+'='+os.environ.get(key,'') for key in allowed_keys])+'\n',encoding='utf-8')
                 return self.send(200,{'ok':True})
-            if path=='/api/live/create': return self.send(200,Live().create(b['user'],b['os']))
+            if path=='/api/live/create':   # reuse:true lets an awake, idle Time Machine computer stand in when Maritime's awake limit is reached
+                if b.get('reuse'): return self.send(200,Live().create_or_reuse(b['user'],b['os'],runtime()['ui'].auto.busy()))
+                return self.send(200,Live().create(b['user'],b['os']))
             if path=='/api/live/computers': return self.send(200,{'computers':Live().computers()})
             if path=='/api/live/capture': return self.send(200,Live().capture(b['computer']))
             if path=='/api/live/action':   # the session's own computer (agent or computer resource), recorded and settled like an agent step

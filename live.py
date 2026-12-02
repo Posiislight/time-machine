@@ -157,6 +157,27 @@ class Live:
             found = found.get('computers') or found.get('data') or found.get('items') or []
         return [c for c in found if isinstance(c, dict)] if isinstance(found, list) else []
 
+    def reusable(self, busy=()):
+        """Time Machine's own awake computers that no running agent is using, newest first: for when Maritime's awake limit is reached."""
+        asleep = ('sleeping', 'deleted', 'deleting', 'error', 'failed', 'stopped', 'creating')
+        found = [c for c in self.computers() if str(c.get('name') or '').startswith('Time Machine /') and c.get('id') not in set(busy)
+                 and str(c.get('status') or '').lower() not in asleep]
+        return sorted(found, key=lambda c: str(c.get('createdAt') or ''), reverse=True)
+
+    def create_or_reuse(self, user, os_name, busy=()):
+        """A new computer; if Maritime refuses because too many are awake, an awake Time Machine computer nobody is using."""
+        try:
+            return self.create(user, os_name)
+        except MaritimeError as error:
+            if error.kind != 'limit':
+                raise
+            spare = [c for c in self.reusable(busy) if c.get('os') in (None, os_name)]
+            if not spare:
+                raise
+            pick = spare[0]
+            return {**pick, 'reused': True, 'note': f"{error.message or 'Maritime limit reached'} Reusing your awake computer "
+                                                    f"'{pick.get('name')}'; the agent opens the task's site fresh, so nothing from its last task is used."}
+
     def capture(self, cid):
         return self.request(self.path(cid) + '/screenshot?format=jpeg&quality=75', binary=True, retry=True)
 

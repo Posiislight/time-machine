@@ -115,3 +115,22 @@ class MaritimeErrorTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Live(sleep=lambda s: None).action('valid', {'action': 'left_click', 'coordinate': [1, 1]})
         self.assertEqual(len(calls), 1)
+
+
+class ReuseTests(unittest.TestCase):
+    def test_limit_falls_back_to_an_idle_awake_time_machine_computer(self):
+        from live import MaritimeError
+        listed = [{'id': 'a', 'name': 'Time Machine / old', 'status': 'ready', 'os': 'linux', 'createdAt': '1'},
+                  {'id': 'b', 'name': 'Time Machine / newer', 'status': 'ready', 'os': 'linux', 'createdAt': '2'},
+                  {'id': 'c', 'name': 'Time Machine / asleep', 'status': 'sleeping', 'os': 'linux', 'createdAt': '3'},
+                  {'id': 'd', 'name': 'someone else', 'status': 'ready', 'os': 'linux', 'createdAt': '4'}]
+        limit = MaritimeError(429, 'You have 5 machines awake. Your plan permits 5.', 'limit')
+        with patch.object(Live, 'create', side_effect=limit), patch.object(Live, 'computers', return_value=listed):
+            got = Live().create_or_reuse('u', 'linux', busy={'b'})
+            self.assertEqual((got['id'], got['reused']), ('a', True))
+            self.assertIn('5 machines awake', got['note'])
+            with self.assertRaises(MaritimeError):
+                Live().create_or_reuse('u', 'linux', busy={'a', 'b'})
+        with patch.object(Live, 'create', side_effect=MaritimeError(401, 'bad key', 'auth')):
+            with self.assertRaises(MaritimeError):
+                Live().create_or_reuse('u', 'linux')
