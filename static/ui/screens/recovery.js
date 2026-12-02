@@ -12,8 +12,9 @@ const OUTCOME_PILL = { 'Confirmed restored': 'Successfully restored', 'Reported 
   'Conflict detected': 'Conflict detected', Uncertain: 'Unable to verify' };
 
 const stepIcon = state => RESTORED.includes(state) ? icon('circle-check', 17, 'var(--ok)') : state === 'running' ? h('span', { class: 'spin' }, icon('loader-circle', 17, 'var(--info)'))
-  : state === 'queued' ? icon('circle-dashed', 17, 'var(--tx-3)') : state === 'not run' ? icon('circle-minus', 17, 'var(--tx-3)') : icon('circle-x', 17, 'var(--bad)');
-const stateText = (state, sim) => RESTORED.includes(state) ? (sim ? 'simulated' : state === 'Confirmed restored' ? 'verified' : 'reported') : state === 'running' ? 'running' : state === 'queued' ? 'queued' : state === 'not run' ? 'not run' : state.toLowerCase();
+  : state === 'queued' ? icon('circle-dashed', 17, 'var(--tx-3)') : state === 'not run' ? icon('circle-minus', 17, 'var(--tx-3)')
+  : state === 'held_back' ? icon('circle-pause', 17, 'var(--warn)') : icon('circle-x', 17, 'var(--bad)');
+const stateText = (state, sim) => RESTORED.includes(state) ? (sim ? 'simulated' : state === 'Confirmed restored' ? 'verified' : 'reported') : state === 'running' ? 'running' : state === 'queued' ? 'queued' : state === 'not run' ? 'not run' : state === 'held_back' ? 'left in place' : state.toLowerCase();
 
 function auditText(e) {
   const d = e.detail || {};
@@ -49,6 +50,7 @@ export async function recoveryScreen({ params, query }) {
       if (st.state === 'running') out[st.effect] = { label: 'reverting', tone: 'info', icon: 'rotate-ccw', glyph: 'loader-circle', color: 'var(--info)' };
       else if (st.state === 'queued') out[st.effect] = { label: 'queued', tone: 'neutral', icon: 'clock' };
       else if (st.state === 'not run') out[st.effect] = { label: 'not run', tone: 'neutral', icon: 'circle-minus' };
+      else if (st.state === 'held_back') out[st.effect] = { label: 'left in place', tone: 'warn', icon: 'circle-pause' };
       else if (RESTORED.includes(st.state)) out[st.effect] = { label: 'reverted', tone: 'ok', icon: 'check', dim: true };
       else out[st.effect] = { label: 'inverse failed', tone: 'bad', icon: 'x', glyph: 'circle-x', color: 'var(--bad)' };
     }
@@ -84,7 +86,7 @@ export async function recoveryScreen({ params, query }) {
       h('span', { class: 'op-ico' }, stepIcon(st.state)),
       h('div', { class: 'op-body' },
         h('div', { class: 'op-line' }, h('span', { class: 'faint mono' }, String(i + 1)), h('strong', { title: st.detail }, st.title || st.detail || st.step), h('span', { class: 'grow' }),
-          h('span', { class: ['mono', 'op-state', RESTORED.includes(st.state) ? 'ok' : ['queued', 'running', 'not run'].includes(st.state) ? '' : 'bad'] }, (st.seconds ? st.seconds + ' s · ' : '') + stateText(st.state, sim))),
+          h('span', { class: ['mono', 'op-state', RESTORED.includes(st.state) ? 'ok' : ['queued', 'running', 'not run', 'held_back'].includes(st.state) ? '' : 'bad'] }, (st.seconds ? st.seconds + ' s · ' : '') + stateText(st.state, sim))),
         st.how || st.seq ? h('div', { class: 'op-how mono' }, icon('corner-down-right', 11), h('span', null, [st.how, st.seq ? 'undoes #' + st.seq : null].filter(Boolean).join(' · '))) : null))));
     const chips = p.fields.length ? h('div', { class: 'vp' }, h('span', { class: 'eyebrow' }, 'Verification progress'),
       h('div', { class: 'vp-chips' }, p.fields.map(f => chip(f.field, f.state === 'verified' ? 'ok' : f.state === 'running' ? 'info' : f.state === 'failed' ? 'bad' : 'neutral',
@@ -140,12 +142,15 @@ export async function recoveryScreen({ params, query }) {
       h('div', { class: 'fail-head' }, icon('circle-x', 15, 'var(--bad)'), h('strong', { title: f.detail || '' }, `Step ${f.order} · ${f.title || f.detail}${f.seq ? ' (undoes #' + f.seq + ')' : ''}`), h('span', { class: 'grow' }), f.http ? h('span', { class: 'mono bad' }, (rep.simulated ? 'scripted ' : '') + f.http) : chip(f.state, 'bad')),
       f.request ? h('pre', { class: 'raw' }, (rep.simulated ? '# scripted response — no request was sent\n' : '') + f.request + (f.response ? '\n' + f.response : '')) : null,
       f.evidence ? h('p', null, f.evidence) : null));
+    const leftInPlace = (rep.held_back || []).length ? h('section', { class: 'rb-sec' }, h('span', { class: 'eyebrow' }, 'Left in place on purpose'),
+      rep.held_back.map(k => h('div', { class: 'stay-row boxed' }, icon('circle-pause', 14, 'var(--warn)'), h('span', { class: 'mono faint' }, k.seq ? '#' + pad(k.seq) : ''),
+        h('span', { class: 'grow' }, k.detail), h('span', { class: 'faint' }, k.reason)))) : null;
     const outside = rep.kept.length ? h('section', { class: 'rb-sec' }, h('span', { class: 'eyebrow' }, 'Outside the restore scope'),
       rep.kept.map(k => h('div', { class: 'stay-row boxed' }, icon(k.icon || 'lock', 14), h('span', { class: 'grow' }, k.detail), h('span', { class: 'faint' }, 'Irreversible — kept, never replayed; not counted as a discrepancy')))) : null;
     const interrupted = rep.interrupted ? callout('warn', rep.interrupted === 'paused' ? 'Recovery paused after a step' : 'Recovery aborted', 'Steps that did not run are not marked restored.', 'triangle-alert') : null;
     const bodyLeft = h('div', { class: 'rec-col' }, interrupted, h('div', { class: 'rb-sec-head' }, h('span', { class: 'eyebrow' }, 'Expected vs actual state'), tallies),
       rep.rows.length ? rows : emptyState('No values were compared for this recovery.'),
-      failed.length ? h('span', { class: 'eyebrow bad' }, 'Failed operation') : null, failed, outside);
+      failed.length ? h('span', { class: 'eyebrow bad' }, failed.length === 1 ? 'Failed operation' : 'Failed operations') : null, failed, leftInPlace, outside);
 
     const optionCard = o => h('button', { type: 'button', class: 'opt', on: { click: () => choose(o.key) } },
       h('div', { class: 'opt-t' }, icon({ retry: 'rotate-cw', handoff: 'wrench', accept: 'check' }[o.key] || 'info', 15), h('strong', null, o.title)), h('span', { class: 'muted' }, o.text));

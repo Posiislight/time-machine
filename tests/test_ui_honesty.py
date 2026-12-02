@@ -105,6 +105,13 @@ class TitleTests(unittest.TestCase):
         title = uiapi.effect_title(self.effect('I will press enter now', args_redacted={'action': 'key', 'text': 'Return'}))
         self.assertEqual(title, 'Pressed “Return”')
 
+    def test_an_observed_side_effect_is_titled_by_what_left_not_as_reasoning(self):
+        e = self.effect('Set address: side effect seen (1 new entry): Email to procurement@acme.example: Delivery address changed',
+                        kind='message', category='send')
+        self.assertEqual(uiapi.effect_title(e), 'Side effect: Email to procurement@acme.example: Delivery address changed')
+        self.assertIn('cannot be taken back', uiapi._narrative(e, []))
+        self.assertNotIn('only read from the page', uiapi._narrative(e, []))
+
     def test_short_tool_titles_are_kept(self):
         self.assertEqual(uiapi.effect_title(self.effect('write_file report.txt', tool='write_file')), 'write_file report.txt')
 
