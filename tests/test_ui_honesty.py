@@ -112,6 +112,11 @@ class TitleTests(unittest.TestCase):
         self.assertIn('cannot be taken back', uiapi._narrative(e, []))
         self.assertNotIn('only read from the page', uiapi._narrative(e, []))
 
+    def test_an_unprobed_click_is_not_called_irreversible(self):
+        e = {'detail': 'click', 'status': 'completed', 'kind': 'external', 'category': 'unknown'}
+        self.assertEqual(uiapi.ui_kind(e), 'unobserved')
+        self.assertEqual(uiapi.ui_kind({**e, 'kind': 'message', 'category': 'send'}), 'irreversible')
+
     def test_short_tool_titles_are_kept(self):
         self.assertEqual(uiapi.effect_title(self.effect('write_file report.txt', tool='write_file')), 'write_file report.txt')
 
