@@ -72,6 +72,10 @@ export async function workspaceScreen({ params, query }) {
   if (S.data.simulated || S.data.computer === false) S.mode = 'hist';
   S.suggestion = suggestionFrom(S.auto);
   S.expanded = new Set();   // groups of look/navigate steps the person opened
+  try {   // what happened while the live task was being started (a reused computer, an agent that did not start)
+    const note = sessionStorage.getItem('tm-start-note-' + id);
+    if (note) { S.notice = note; sessionStorage.removeItem('tm-start-note-' + id); }
+  } catch (_) { /* private mode */ }
   S.lastJson = JSON.stringify([S.data, S.auto]);
   if (!S.data.effects.some(e => e.id === S.selected)) S.selected = null;
 

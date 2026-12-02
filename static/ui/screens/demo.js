@@ -63,11 +63,14 @@ function customTask(configured) {
         start.disabled = true;
         dialog.setActions([{ label: 'Cancel', disabled: true }, { label: 'Starting…', kind: 'primary', disabled: true }]);
         try {
-          const computer = await post('/api/live/create', { user: 'time-machine-' + Date.now().toString(36), os: 'linux' });
+          const computer = await post('/api/live/create', { user: 'time-machine-' + Date.now().toString(36), os: 'linux', reuse: true });
           const id = computer.id || computer.computerId || computer.computer_id;
-          if (!id) throw new Error('Provider returned no computer ID');
+          if (!id) throw new Error('Maritime returned no computer ID');
           const created = await post('/api/session/task', { title: task, computer: id });
-          try { await post('/api/ui/autorun/start', { session: created.id, task }); } catch (e) { /* the session still opens; the agent can be told what to do in the chat */ }
+          const notes = computer.reused && computer.note ? [computer.note] : [];
+          try { await post('/api/ui/autorun/start', { session: created.id, task }); }
+          catch (e) { notes.push('The agent did not start: ' + e.message + ' The session is open; nothing has run on the computer.'); }
+          try { if (notes.length) sessionStorage.setItem('tm-start-note-' + created.id, notes.join(' ')); } catch (_) { /* private mode */ }
           go('/s/' + created.id);
         } catch (e) { error.textContent = e.message; starting = false; start.disabled = !configured; }
     } };
