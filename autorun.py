@@ -151,6 +151,8 @@ class AutoRun:
         with self._lock:
             if self._runs.get(sid, {}).get('running'):
                 raise ValueError('The agent is already running on this session')
+            if computer in self.busy(exclude=sid):   # two agents on one browser act in each other's tabs (reliability audit §4.6)
+                raise ValueError('Another session’s agent is running on this computer; stop it first or use another computer')
             self._runs[sid] = {'id': secrets.token_hex(6), 'running': True, 'state': 'running', 'steps': 0, 'done': False, 'reason': None,
                                'suggestion': None, 'stop': False, 'task': task.strip(), 'computer': computer, 'limit': limit,
                                'target': target, 'history': [], 'notes': [], 'effects': [], 'handled': set(), 'last': [],
@@ -158,6 +160,11 @@ class AutoRun:
         self.sessions.record(sid, 'session_autorun_started', {'task': task.strip()[:300], 'target': target, 'run': self._runs[sid]['id']})
         self._spawn(sid, self._run, sid, True)
         return self.status(sid)
+
+    def busy(self, exclude=None):
+        """Computers an agent is running on (or waiting for approval on) right now."""
+        return {run['computer'] for sid, run in list(self._runs.items())
+                if sid != exclude and (run.get('running') or run.get('state') == 'awaiting_approval')}
 
     def stop(self, sid):
         with self._lock:
