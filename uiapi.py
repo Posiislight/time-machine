@@ -160,6 +160,16 @@ def effect_title(effect):
     return moves[0] if len(moves) == 1 else '; '.join(moves[:2]) + (f' and {len(moves) - 2} more' if len(moves) > 2 else '')
 
 
+def ui_kind(effect):
+    """Reversibility as the dashboard shows it. A completed step on a site with no probe ('unknown', nothing read before or
+    after) is not known to be irreversible; its outcome was simply never observed."""
+    kind = undo_rules.classify(effect)
+    if (kind == 'irreversible' and effect.get('category') == 'unknown' and not effect.get('probe') and effect['status'] == 'completed'
+            and effect['kind'] not in ('message', 'payment')):
+        return 'unobserved'
+    return kind
+
+
 def significant(effect, kind):
     """Worth a row of its own in a live history: it changed something, failed, waits, is flagged, or was undone."""
     return not (kind == 'read-only' and effect['status'] == 'completed' and not (effect.get('response') or {}).get('flag'))
@@ -311,7 +321,7 @@ class UiApi:
         marks = self.rt['branches'].checkpoints(sid)
         tag = {m['position']: f"C{m['ordinal']}" for m in reversed(marks)}
         effects = [{'id': e['id'], 'seq': e['seq'], 'tool': e.get('tool') or e['kind'], 'description': e['detail'], 'title': effect_title(e),
-                    'reversibility': undo_rules.classify(e), 'status': e['status'], 'checkpoint': tag.get(i + 1),
+                    'reversibility': ui_kind(e), 'status': e['status'], 'checkpoint': tag.get(i + 1),
                     'significant': significant(e, undo_rules.classify(e)),
                     'time': (e.get('response') or {}).get('demo_time') or '',
                     'flagged': e['status'] in ('not_completed', 'unknown', 'awaiting_approval')
@@ -339,7 +349,7 @@ class UiApi:
                 deps.append({'effect': earlier, 'relation': 'depends on'})
         keys = set(effect.get('before') or {}) | set(effect.get('after') or {})
         order = order_fields(sorted(keys), effect['detail'])
-        kind = undo_rules.classify(effect)
+        kind = ui_kind(effect)
         return {'what': effect['detail'], 'title': effect_title(effect), 'reasoning': effect['detail'] if _is_reasoning(effect) and not _SIDE_EFFECT.search(effect['detail']) else None,
                 'description': effect['detail'], 'narrative': _narrative(effect, order), 'order': order,
                 'simulated': demo.is_demo(state['document']),
