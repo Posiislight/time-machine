@@ -245,6 +245,34 @@ class ReadOnlyTests(ProbedHarness):
         self.assertEqual((plan['steps'], [x['effect'] for x in plan['skipped']]), ([], [eid]))
 
 
+class UnobservedTests(ProbedHarness):
+    def unobserved(self):
+        return self.s.effect(self.sid, 'click', 'external', 'completed', 'Clicked Archive on mail.example', meta={
+            'category': 'unknown', 'channel': 'autorun'})
+
+    def test_a_completed_unknown_action_nobody_watched_is_unobserved_not_irreversible(self):
+        self.assertEqual(undo.classify(self.s.get_effect(self.sid, self.unobserved())), 'unobserved')
+
+    def test_unobserved_actions_are_disclosed_never_run_and_never_block(self):
+        cp = self.s.checkpoint(self.sid, 'start')
+        self.probed('store:a', 5)
+        click = self.unobserved()
+        plan, out = self.rewind(cp)
+        self.assertEqual(self.probe.world['store:a'], 1)
+        self.assertIn(click, [s['effect'] for s in out['steps']] + [k['effect'] for k in out['kept']])
+        self.assertEqual(out['state'], outcomes.PARTIAL)
+
+    def test_legacy_undo_and_lineage_rewind_keep_unobserved_actions(self):
+        cp = self.s.checkpoint(self.sid, 'start')
+        self.probed('store:a', 5)
+        click = self.unobserved()
+        engine = undo.Undo(self.s, self.adapters, lambda r: None)
+        warnings = ' '.join(self.s.preview(self.sid, cp)['warnings'])
+        self.assertIn('Clicked Archive on mail.example', warnings)
+        self.assertIn(click, engine.run_all(self.sid, self.s.effects(self.sid))['kept'])
+        self.assertEqual(self.probe.world['store:a'], 1)
+
+
 class UnsupportedTests(ProbedHarness):
     def test_an_unsupported_click_does_not_stop_an_independent_restore(self):
         cp = self.s.checkpoint(self.sid, 'start')
@@ -327,6 +355,7 @@ TICKET_TOOLS = {
     'get_ticket': {'inputSchema': {'type': 'object', 'properties': {'id': {}}, 'required': ['id']},
                    'annotations': {'readOnlyHint': True}},
     'share_update': {'inputSchema': {'type': 'object', 'properties': {'text': {}}}},
+    'frob_update': {'inputSchema': {'type': 'object', 'properties': {'text': {}}}},
     'post_update': {'inputSchema': {'type': 'object', 'properties': {'text': {}}}},
     'set_status': {'inputSchema': {'type': 'object', 'properties': {'id': {}, 'status': {}}, 'required': ['id']}},
 }
@@ -394,8 +423,9 @@ class TicketHarness(unittest.TestCase):
 # -- 6. recovery never repeats the original action ---------------------------------------------------------------------
 class ReplayTests(TicketHarness):
     def test_ai_proposal_that_replays_the_original_call_is_rejected(self):
-        eid = self.recorded('post_update', {'text': 'Prices cut 50% today!'}, category='unknown')
-        self.proposal = {'tool': 'post_update', 'args': {'text': '{{args.text}}'}, 'check': None, 'rationale': 'post it again'}
+        # a tool name every classifier leaves 'unknown': the replay itself must be the reason, not the tool's category
+        eid = self.recorded('frob_update', {'text': 'Prices cut 50% today!'}, category='unknown')
+        self.proposal = {'tool': 'frob_update', 'args': {'text': '{{args.text}}'}, 'check': None, 'rationale': 'do it again'}
         plan, out = self.execute([eid])
         self.assertEqual(plan['steps'][0]['source'], 'unsupported')
         self.assertIn('repeat', plan['steps'][0]['note'])

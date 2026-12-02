@@ -341,6 +341,9 @@ class Sessions:
                 warnings.append(f"{e['kind']}: {e['detail']}. Rewind will undo this action.")
             elif classify(e) == 'irreversible':
                 warnings.append(f"{e['kind']}: {e['detail']}. Rewind cannot undo this action. It remains in the shared action ledger.")
+            elif classify(e) == 'unobserved':
+                warnings.append(f"{e['kind']}: {e['detail']}. Nothing observed what this action changed, so rewind cannot undo "
+                                "it. It remains in the shared action ledger.")
         resources = []
         for name, value in document['resources'].items():
             mode = value['recovery']

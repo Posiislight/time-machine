@@ -10,6 +10,7 @@ from probes import SOURCE_TIER, evidence
 from sessions import encoded
 
 LEGACY = 'Ran the recorded undo steps on the computer.'
+KEPT = ('irreversible', 'unobserved')   # never undone or replayed; kept in the ledger and disclosed
 
 
 def tier_of(effect):
@@ -31,6 +32,9 @@ def classify(effect):
         return 'irreversible'
     if effect.get('category') == 'read' and effect['status'] == 'completed':
         return 'read-only'   # a call classified as a read changed nothing there is to put back
+    if (effect['status'] == 'completed' and effect.get('category') == 'unknown' and not effect.get('probe')
+            and not inverse):
+        return 'unobserved'   # nothing watched it: whether it changed anything is not known, so it is kept, not "irreversible"
     if effect.get('probe') and not effect.get('changed'):
         return 'read-only'
     if effect.get('probe') and not _keys(effect, 'state') and _keys(effect, 'append_only'):
@@ -123,7 +127,8 @@ class Undo:
             raise ValueError('This action is already undone')
         if target['status'] in ('not_completed', 'awaiting_approval'):
             raise ValueError('This action never happened')
-        reasons = {'read-only': ['Nothing to undo'], 'irreversible': ["This action can't be undone"]}.get(classify(target), [])
+        reasons = {'read-only': ['Nothing to undo'], 'irreversible': ["This action can't be undone"],
+                   'unobserved': ['Nothing observed what this action changed, so it cannot be undone']}.get(classify(target), [])
         rows, order, kept = [], [], []
         for e in closure(state['effects'], eid):
             cls, current, drift = classify(e), None, []
@@ -142,7 +147,7 @@ class Undo:
                     reasons.append(f"{e['detail']}: changed since it was recorded")
             if e['status'] != 'undone' and cls in ('reversible', 'conditional'):
                 order.append(e['id'])
-            elif cls == 'irreversible':
+            elif cls in KEPT:
                 kept.append(e['id'])
             rows.append({'id': e['id'], 'seq': e['seq'], 'detail': e['detail'], 'kind': e['kind'], 'status': e['status'],
                          'class': cls, 'tier': tier_of(e), 'source': e.get('source'), 'changed': e.get('changed'),
@@ -172,7 +177,7 @@ class Undo:
         todo = [e for e in newest if e['status'] == 'completed' and classify(e) in ('reversible', 'conditional')]
         members = {e['id'] for e in effects}
         others = [e for e in self.sessions.state(sid)['effects'] if e['id'] not in members]
-        return self._walk(sid, todo, [e['id'] for e in newest if classify(e) == 'irreversible'], others)
+        return self._walk(sid, todo, [e['id'] for e in newest if classify(e) in KEPT], others)
 
     def reverse_one(self, sid, effect):
         """Reverse a single effect with the usual drift check and verification; the executor's native tier."""
