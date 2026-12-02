@@ -36,6 +36,8 @@ export function reversibility(kind) {
 const STATUS = {
   running: ['ok', 'Running'], paused: ['warn', 'Paused'], recovering: ['info', 'Recovering'], 'awaiting review': ['warn', 'Awaiting review'],
   idle: ['neutral', 'Idle'], completed: ['neutral', 'Completed'], failed: ['bad', 'Failed'],
+  simulated: ['warn', 'Simulated'], finished: ['neutral', 'Finished'], incomplete: ['warn', 'Incomplete'], stopped: ['neutral', 'Stopped'],
+  interrupted: ['bad', 'Interrupted'], 'awaiting approval': ['warn', 'Needs approval'],
 };
 export function statusBadge(state) {
   const [t, label] = STATUS[String(state || '').toLowerCase()] || ['neutral', String(state || 'Unknown')];
@@ -214,7 +216,7 @@ export function rewindText(r) {
   const forward = r.kind === 'forward';
   if (r.checkpoint) return (forward ? 'Rolled forward to ' : 'Rewound to ') + r.checkpoint;
   const list = r.steps.slice(0, 4).map(n => '#' + two(n)).join(', ') + (r.steps.length > 4 ? ` +${r.steps.length - 4}` : '');
-  return (forward ? 'Rolled forward ' : 'Rolled back ') + list;
+  return (forward ? 'Rolled forward ' : 'Selectively undid ') + list;
 }
 
 function whereText(effects, here, rewind) {
@@ -347,9 +349,11 @@ export function timeline(checkpoints, effects, branches, now, opts = {}) {
         const landX = rewound.target > 0 ? X(rewound.target - 1) : 100, forward = rewound.kind === 'forward';
         const colour = forward ? 'var(--ok)' : 'var(--warn)';
         const text = forward ? (rewound.checkpoint ? `↷ FORWARD TO ${rewound.checkpoint}` : '↷ ROLLED FORWARD TO HERE')
-          : (rewound.checkpoint ? `↶ REWOUND TO ${rewound.checkpoint}` : '↶ ROLLED BACK TO HERE');
-        svg.appendChild(s('rect', { x: landX - 1, y: 38, width: 2, height: 48, fill: colour }));
-        pill(Math.max(landX, 82), 36, forward && !rewound.checkpoint ? 156 : 140, text, colour);
+          : (rewound.checkpoint ? `↶ REWOUND TO ${rewound.checkpoint}` : `↶ UNDID ${rewound.steps.slice(0, 3).map(n => '#' + two(n)).join(' ')}${rewound.steps.length > 3 ? ' …' : ''}`);
+        // a selective undo removes single steps, it does not move the world back to a point: mark the first step it removed
+        const markX = !forward && !rewound.checkpoint ? X(rewound.steps[0] - 1) : landX;
+        svg.appendChild(s('rect', { x: markX - 1, y: 38, width: 2, height: 48, fill: colour }));
+        pill(Math.max(markX, 82), 36, forward && !rewound.checkpoint ? 156 : 140, text, colour);
       }
     } else svg.appendChild(label(X0, Y_MAIN, 'Nothing has happened yet', 'tl-faint tl-sans'));
     where.textContent = whereText(effects, here, rewound);

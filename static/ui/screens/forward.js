@@ -95,7 +95,7 @@ export async function forwardScreen({ params, query }) {
     if (stopped) return callout('warn', `Stopped at #${pad(seqOf(stopped.effect))}: ${stopped.state}`, stopped.evidence + (back ? ` · ${plural(back, 'step')} put back before it.` : '') + ' The rest was not touched.', 'triangle-alert');
     return callout('ok', `Rolled forward: ${plural(back, 'step')} put back and checked`,
       (left ? `${plural(left, 'step')} could not be put back by Time Machine — ask the agent to do ${left === 1 ? 'it' : 'them'} again. ` : '')
-      + (r.demo ? 'Recorded demo: simulated, nothing left this computer.' : 'The timeline and live view now show the steps in effect again.'), 'shield-check');
+      + (r.demo ? 'Simulated: the script was played back, no website was contacted.' : 'The timeline and live view now show the steps in effect again.'), 'shield-check');
   }
 
   const seqOf = eid => { const s = S.preview.view.steps.find(x => x.effect === eid); return s ? s.seq : '?'; };
@@ -106,7 +106,7 @@ export async function forwardScreen({ params, query }) {
     if (S.loadError) { mount(body, callout('bad', 'Nothing to roll forward', S.loadError, 'info')); refreshFoot(); return; }
     const v = S.preview.view, plan = S.preview.plan;
     const intro = S.phase === 'preview'
-      ? callout('info', 'Nothing has been run yet.', v.demo ? 'Recorded demo: putting steps back is simulated from the recording. Nothing leaves this computer.'
+      ? callout('info', 'Nothing has been run yet.', v.demo ? 'Simulated session: putting steps back is played from the script. No website is contacted and checks are simulated.'
         : `For each step Time Machine checks the value is still what the rollback left, writes the recorded value back${v.host ? ' to ' + v.host : ''}, then reads it again. A step counts as back only when every value matches.`, 'eye')
       : S.phase === 'running'
         ? h('div', { class: 'rolling', role: 'status', 'aria-live': 'polite' }, h('span', { class: 'spin' }, icon('loader-circle', 16, 'var(--info)')),

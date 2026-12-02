@@ -34,7 +34,8 @@ export function inspector(ctx) {
   const response = detail.raw.response || {};
   const dependents = detail.dependencies.filter(d => d.relation === 'dependent');
   const byId = new Map(effects.map((e, i) => [e.id, { e, n: pad(i + 1) }]));
-  const verified = detail.evidence.some(v => v.result === 'match');
+  const sim = !!detail.simulated;
+  const verified = !sim && detail.evidence.some(v => v.result === 'match' && v.tier !== 'simulated');
 
   const head = h('div', { class: 'insp-head' },
     h('div', { class: 'insp-top' }, h('div', { class: 'insp-id' }, h('span', { class: 'eyebrow' }, 'Action'), h('span', { class: 'mono' }, `#${number} · act_${effect.id.slice(0, 5)}`)),
@@ -56,7 +57,8 @@ export function inspector(ctx) {
       detail.reasoning && detail.title && detail.reasoning !== detail.title ? section('Agent’s reasoning (written before the action)', null, h('p', { class: 'muted' }, detail.reasoning)) : null,
       section('State before → after', rows.length ? h('button', { type: 'button', class: 'link', on: { click: nav.compare } }, 'Compare states') : null,
         rows.length ? stateTable(rows) : h('p', { class: 'muted' }, 'No state was recorded for this action.')),
-      section('Reversibility · inverse operation', verified ? h('span', { class: 'ok-note' }, icon('shield-check', 12), 'verified on this site') : null,
+      section('Reversibility · inverse operation', verified ? h('span', { class: 'ok-note', title: 'A later read of the app matched the expected values' }, icon('shield-check', 12), 'checked by reading the app')
+        : sim ? h('span', { class: 'faint' }, icon('film', 12), ' simulated — not checked against a real app') : null,
         h('div', { class: 'inset' }, h('span', { class: 'm' }, detail.inverse ? `${detail.inverse}${detail.before && Object.keys(detail.before).length ? '  ' + Object.entries(detail.before).map(([k, v]) => `${k} ← ${v}`).join(' · ') : ''}` : 'No inverse operation'),
           h('span', { class: 's' }, INVERSE[detail.inverse] || (detail.reversibility === 'irreversible' ? 'This action cannot be taken back; a compensating action can be proposed.' : 'No recorded way to undo this action.')))),
       section('Dependencies', null, h('div', null,
@@ -69,16 +71,20 @@ export function inspector(ctx) {
         others.length ? h('div', { class: 'dep' }, h('span', { class: 'n' }, '—'),
           h('span', { class: 't' }, others.slice(0, 4).map(x => '#' + x.n).join(' · ') + (others.length > 4 ? ` · +${others.length - 4}` : '')), chip('independent', 'ok')) : null,
         !detail.dependencies.length && !others.length ? h('p', { class: 'muted' }, 'No other actions.') : null)),
-      section('Verification evidence', detail.evidence.length ? h('button', { type: 'button', class: 'link', on: { click: () => setTab('evidence') } }, 'Open evidence') : null,
+      section(sim ? 'Verification evidence (simulated)' : 'Verification evidence', detail.evidence.length ? h('button', { type: 'button', class: 'link', on: { click: () => setTab('evidence') } }, 'Open evidence') : null,
         evidenceChecks.length ? h('div', { class: 'evidence' }, evidenceChecks.slice(0, 4).map(c => h('div', { class: 'e' }, icon(c.ok ? 'check' : 'x', 12, c.ok ? 'var(--ok)' : 'var(--bad)'), h('span', null, c.text))))
           : h('p', { class: 'muted' }, 'Not verified yet.')),
     ];
   };
 
-  const evidence = () => (detail.evidence.length ? detail.evidence.map(v => h('div', { class: 'section' },
-    h('div', { class: 'section-head' }, h('span', { class: 'eyebrow' }, v.source + ' · ' + v.tier), chip(v.result === 'match' ? 'Match' : v.result, v.result === 'match' ? 'ok' : 'warn', v.result === 'match' ? 'shield-check' : 'triangle-alert')),
+  const simulatedCheck = v => sim || v.tier === 'simulated';
+  const evidence = () => (detail.evidence.length ? [sim ? h('div', { class: 'callout tone-warn', style: 'margin:12px' }, icon('film', 14), h('div', { class: 'callout-text' }, h('strong', null, 'Simulated evidence'),
+      h('span', null, 'These values come from the scenario script. No API or page was read; nothing here proves a real restore.'))) : null,
+    ...detail.evidence.map(v => h('div', { class: 'section' },
+    h('div', { class: 'section-head' }, h('span', { class: 'eyebrow' }, simulatedCheck(v) ? `${v.source || 'script'} · simulated, not contacted` : `${v.source} · ${v.tier === 'service' ? 'read from the API' : v.tier === 'page' ? 'read from the page' : v.tier}`),
+      simulatedCheck(v) ? chip(v.result === 'match' ? 'Simulated match' : 'Simulated ' + v.result, 'warn', 'film') : chip(v.result === 'match' ? 'Match' : v.result, v.result === 'match' ? 'ok' : 'warn', v.result === 'match' ? 'shield-check' : 'triangle-alert')),
     h('div', { class: 'evidence' }, checks(v).map(c => h('div', { class: 'e' }, icon(c.ok ? 'check' : 'x', 12, c.ok ? 'var(--ok)' : 'var(--bad)'), h('span', null, c.text)))),
-    h('span', { class: 'faint mono', style: 'font-size:11px' }, v.created || ''))) : [emptyState('No verification evidence recorded for this action.')]);
+    h('span', { class: 'faint mono', style: 'font-size:11px' }, v.created || '')))] : [emptyState('No verification evidence recorded for this action.')]);
 
   const raw = () => [h('div', { class: 'section' }, h('pre', { class: 'raw' }, JSON.stringify(detail.raw, null, 2)))];
 

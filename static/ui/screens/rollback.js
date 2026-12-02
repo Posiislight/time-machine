@@ -8,11 +8,13 @@ import { workspaceScreen } from './workspace.js';
 import { pad, plural, toggle, checkbox, callout, statTile } from './common.js';
 
 const STEP_BADGE = {
-  reversible: ['ok', 'shield-check', 'Verified inverse'], conditional: ['warn', 'triangle-alert', 'Conditional'],
+  reversible: ['ok', 'rotate-ccw', 'Can be restored'], conditional: ['warn', 'triangle-alert', 'Conditional'],
 };
 
 function stepBadge(step) {
-  if (step.source === 'unsupported') return chip('Unsupported', 'bad', 'circle-x');
+  if (step.source === 'unsupported') return chip('Cannot be undone automatically', 'bad', 'circle-x');
+  if (step.source === 'held_back' || step.runnable === false) return chip('Left in place', 'warn', 'circle-pause');
+  if (step.source === 'demo') return chip('Simulated', 'warn', 'film');
   const [tone, glyph, label] = STEP_BADGE[step.reversibility] || ['neutral', 'rotate-ccw', 'Planned'];
   return chip(label, tone, glyph);
 }
@@ -59,6 +61,7 @@ export async function rollbackScreen({ params, query }) {
         s.how ? h('div', { class: 'seq-how mono' }, icon('corner-down-right', 11), h('span', null, s.how)) : null,
         s.reversibility === 'conditional' ? h('div', { class: 'seq-note warn' }, 'Reversal is conditional: it only runs while the current values are what the agent left, and the app may still refuse it.') : null,
         s.source === 'unsupported' ? h('div', { class: 'seq-note bad' }, s.note || 'No way to reverse this action was found; a person may need to undo it in the app.') : null,
+        s.held_back_by ? h('div', { class: 'seq-note warn' }, 'Left in place: a later step that depends on it cannot be undone, so undoing this one would leave the app inconsistent.') : null,
         needs ? h('label', { class: 'seq-approve' }, checkbox(approvals.has(s.id), 'Approve step ' + (i + 1), on => { on ? approvals.add(s.id) : approvals.delete(s.id); refreshFoot(); }),
           h('span', null, 'I approve this step. ' + ((s.preconditions || []).join(' ') || ''))) : null));
   });
@@ -68,7 +71,7 @@ export async function rollbackScreen({ params, query }) {
       h('span', { class: 'grow', title: u.detail }, u.title || u.detail), h('span', { class: 'faint' }, u.reason))))) : null;
 
   const irreversible = view.kept.length ? h('section', { class: 'rb-sec' }, h('span', { class: 'eyebrow bad' }, 'Irreversible external side effect'),
-    view.kept.map(k => h('div', { class: 'callout tone-bad' }, icon('mail', 15), h('div', { class: 'callout-text' }, h('strong', null, k.title || k.detail),
+    view.kept.map(k => h('div', { class: 'callout tone-bad' }, icon(/send|mail|email|message/i.test(k.title || k.detail || '') ? 'mail' : 'lock', 15), h('div', { class: 'callout-text' }, h('strong', null, k.title || k.detail),
       h('span', null, `Recorded at #${pad(k.seq)}${k.at ? ' · ' + k.at : ''}. A rollback cannot undo it — it stays as it is and is never replayed.`),
       h('a', { class: 'link', href: '#/s/' + id + '/irreversible?effect=' + encodeURIComponent(k.effect) }, 'Compensation options'))))) : null;
 
@@ -91,21 +94,24 @@ export async function rollbackScreen({ params, query }) {
     h('div', { class: 'rb-sec-head' }, h('span', { class: 'eyebrow' }, 'Expected state after rollback'),
       h('label', { class: 'switch-label' }, 'Show unchanged', toggle('Show unchanged', false, on => { showSame = on; renderTable(); }))),
     table,
-    h('div', { class: 'legend-row' }, h('span', { class: 'lg ok' }, 'verified recoverable'), h('span', { class: 'lg warn' }, 'conditional'), h('span', { class: 'lg' }, 'unchanged')),
+    h('div', { class: 'legend-row' }, h('span', { class: 'lg ok' }, view.demo ? 'restored (simulated)' : 'restored, then read back'), h('span', { class: 'lg warn' }, 'conditional'), h('span', { class: 'lg' }, 'unchanged')),
     h('section', { class: 'rb-sec' }, h('span', { class: 'eyebrow' }, 'Verification after rollback'),
-      h('p', { class: 'muted' }, `Time Machine re-reads the page and API after the last inverse and compares ${plural(view.expected.length, 'field')} against ${target ? 'C' + target.ordinal : 'the recorded state'}. Anything it can’t read is reported as unverified — never as restored.`),
-      view.demo ? h('p', { class: 'muted' }, 'Recorded demo: reversals are simulated from the recording. Nothing leaves this computer.') : null));
+      h('p', { class: 'muted' }, view.demo ? `In a real session Time Machine reads the app back after each inverse and compares ${plural(view.expected.length, 'field')}. Here the read-back is simulated from the script.`
+        : `Time Machine reads the app back after each inverse and compares ${plural(view.expected.length, 'field')} against ${target ? 'C' + target.ordinal : 'the recorded state'}. Anything it can’t read is reported as unverified — never as restored.`)));
 
   const c = view.counts;
   const stats = h('div', { class: 'stats' },
     statTile(c.scope, target ? `actions after C${target.ordinal}` : 'actions in scope'), statTile(c.reversed, 'will be reversed', 'ok'),
+    c.unsupported ? statTile(c.unsupported, 'cannot be undone automatically', 'bad') : null, c.held_back ? statTile(c.held_back, 'left in place', 'warn') : null,
     statTile(c.unchanged, 'stay unchanged'), statTile(c.conditional, 'conditional inverse', c.conditional ? 'warn' : null),
     statTile(c.irreversible, 'irreversible side effect', c.irreversible ? 'bad' : null));
 
   const blocked = plan.blocked ? callout('bad', 'This plan is blocked', (plan.reasons || []).join(' '), 'triangle-alert') : null;
   const body = h('div', { class: 'rb' },
-    h('div', { class: 'rb-top' }, callout('info', 'Nothing has been executed yet.',
-      `This plan is computed from recorded snapshots. ${view.host || 'The site'} stays exactly as it is until you confirm — the agent stays paused either way.`, 'eye'), blocked),
+    h('div', { class: 'rb-top' }, view.demo ? callout('warn', 'Simulated session — nothing real will be touched.',
+      'This scenario is scripted. Confirming plays the reversal through the same engine, but no website is contacted and every check is simulated.', 'film')
+      : callout('info', 'Nothing has been executed yet.',
+      `This plan is computed from recorded snapshots. ${view.host || 'The site'} stays exactly as it is until you confirm. ` + (view.paused ? 'The agent is paused.' : 'The agent is not paused: pause it first if it might act while the rollback runs.'), 'eye'), blocked),
     stats, h('div', { class: 'rb-grid' }, left, right), error);
 
   const needsApproval = () => view.steps.filter(s => s.needs_approval && !approvals.has(s.id)).length;
@@ -127,7 +133,7 @@ export async function rollbackScreen({ params, query }) {
   }
 
   const footNote = h('span', { class: 'foot-note' }, icon('clock', 13), h('span', null,
-    `${plural(view.steps.length, 'inverse operation')}${needsApproval() ? ' · ' + plural(needsApproval(), 'step') + ' need your approval' : ''} · the agent stays paused until you resume`));
+    `${plural(view.steps.length, 'inverse operation')}${needsApproval() ? ' · ' + plural(needsApproval(), 'step') + ' need your approval' : ''}` + (view.demo ? ' · simulated' : view.paused ? ' · the agent stays paused until you resume' : '')));
   dialog = modal('Rollback preview', body, actions(), { width: 1060, head, flush: true, foot: footNote, onClose: () => go('/s/' + id) });
   const screen = backdrop;
   const inner = backdrop.cleanup;

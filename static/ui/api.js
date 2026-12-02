@@ -9,7 +9,7 @@ async function parse(response) {
 }
 
 function token(fresh = false) {
-  if (!tokenPromise || fresh) tokenPromise = fetch('/api/state').then(parse).then(state => state.token);
+  if (!tokenPromise || fresh) tokenPromise = call('/api/state').then(parse).then(state => state.token).catch(e => { tokenPromise = null; throw e; });
   return tokenPromise;
 }
 
@@ -20,12 +20,19 @@ function query(params) {
   return text ? '?' + text : '';
 }
 
+/** fetch, with a plain explanation instead of the browser's bare "Failed to fetch" when the server cannot be reached. */
+async function call(url, init) {
+  try { return await fetch(url, init); } catch (_) {
+    throw new Error(`Cannot reach the Time Machine server at ${location.host}. Check that it is still running (python server.py), then try again.`);
+  }
+}
+
 export async function get(path, params) {
-  return parse(await fetch(path + query(params), { headers: { Accept: 'application/json' } }));
+  return parse(await call(path + query(params), { headers: { Accept: 'application/json' } }));
 }
 
 export async function post(path, body) {
-  const send = async fresh => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Local-Token': await token(fresh) },
+  const send = async fresh => call(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Local-Token': await token(fresh) },
     body: JSON.stringify(body || {}) });
   let response = await send(false);
   if (response.status === 403) response = await send(true);   // the server restarted and issued a new token

@@ -18,7 +18,7 @@ export async function compareScreen({ params }) {
   const root = h('div', { class: 'cmp' });
   const only = { a: new Set(data.only_a), b: new Set(data.only_b) };
 
-  setTop({ title: session.title, status: session.status, mode: session.title.startsWith('[Demo]') ? 'Recorded demo' : null, sessionId: id, branches: session.branches.length });
+  setTop({ title: session.title, status: session.status, simulated: session.simulated, sessionId: id, branches: session.branches.length });
 
   const branchPicker = (side, name, role) => {
     const b = session.branches.find(x => x.name === name) || {};

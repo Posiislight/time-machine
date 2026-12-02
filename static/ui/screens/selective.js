@@ -18,7 +18,7 @@ export async function selectiveScreen({ params, query }) {
   const nothingToUndo = eid => (byId.get(eid) || {}).reversibility === 'read-only';
   const S = { hint: '', selected: new Set((query.effects || '').split(',').filter(id2 => byId.has(id2) && !nothingToUndo(id2))), preview: null, approvals: new Set(), error: '', busy: false, token: 0 };
 
-  setTop({ title: data.title, status: data.status, mode: data.title.startsWith('[Demo]') ? 'Recorded demo' : null, sessionId: id, branches: data.branches.length });
+  setTop({ title: data.title, status: data.status, simulated: data.simulated, sessionId: id, branches: data.branches.length });
 
   const closure = ids => {
     const members = new Set(ids);

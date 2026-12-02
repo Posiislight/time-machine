@@ -20,7 +20,10 @@ let last = null;
 export function setTop(options = {}) {
   last = options;
   if (!top) return;
-  const { title = 'All sessions', status = 'idle', mode = null, branch = 'main', branches = 0, sessionId = null, statusPill = null } = options;
+  const { title = 'All sessions', status = 'idle', mode = null, branch = 'main', branches = 0, sessionId = null, statusPill = null, simulated = false } = options;
+  // every session screen says plainly whether it is a scripted simulation or a real agent run
+  const kind = simulated ? h('span', { title: 'A scripted scenario. No real agent, computer, website or account is involved.' }, pill('Simulated · no real site', 'warn'))
+    : sessionId ? h('span', { title: 'A real agent session. Its actions reached real systems.' }, pill('Real session', 'ok')) : null;
   const brand = h('a', { class: 'brand', href: '#/sessions', 'aria-label': 'Time Machine home' },
     h('span', { class: 'brand-mark' }, icon('history', 14, '#fff')),
     h('span', { class: 'brand-text' }, h('strong', null, 'Time Machine'), h('small', null, 'for Maritime')));
@@ -32,10 +35,10 @@ export function setTop(options = {}) {
   const link = h('span', { class: 'conn' }, h('span', { class: ['conn-dot', connection.configured && 'on'] }),
     h('span', null, connection.configured ? 'Maritime · connected' : 'Maritime · not connected'));
   mount(top,
-    h('div', { class: 'top-left' }, brand, h('span', { class: 'top-sep' }), crumb, statusPill || statusBadge(status), mode ? pill(mode, 'warn') : null),
+    h('div', { class: 'top-left' }, brand, h('span', { class: 'top-sep' }), crumb, statusPill || (simulated && status === 'simulated' ? null : statusBadge(status)), kind, mode ? pill(mode, 'warn') : null),
     h('div', { class: 'top-right' }, branchButton, link,
       iconButton('search', { title: 'Search sessions (/)', onClick: () => { const f = document.querySelector('[data-search]'); if (f) f.focus(); } }),
-      h('a', { class: 'icon-btn', href: '/classic', title: 'Settings (classic dashboard)', 'aria-label': 'Settings', style: { width: '28px', height: '28px' } }, icon('settings-2', 15)),
+      h('a', { class: 'icon-btn', href: '/classic', title: 'Settings — opens the classic dashboard (keys and connections)', 'aria-label': 'Settings', style: { width: '28px', height: '28px' } }, icon('settings-2', 15)),
       h('span', { class: 'avatar' }, 'TM')));
 }
 
@@ -57,5 +60,5 @@ export function listNav({ active = 'all', counts = null, websites = [], onFilter
     websites.map(w => item('globe', w.host, w.count, activeSite === w.host, () => onSite && onSite(activeSite === w.host ? '' : w.host), 'site')),
     h('div', { class: 'nav-spacer' }),
     h('button', { type: 'button', class: ['demo-card', demoActive && 'active'], on: { click: () => { location.hash = '#/demo'; } } }, icon('circle-play', 14, 'var(--warn)'),
-      h('span', { class: 'demo-card-text' }, h('strong', null, 'Demonstration mode'), h('small', null, 'Recorded sessions'))));
+      h('span', { class: 'demo-card-text' }, h('strong', null, 'Demonstration mode'), h('small', null, 'Simulated scenarios'))));
 }

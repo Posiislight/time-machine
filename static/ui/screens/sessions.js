@@ -3,11 +3,12 @@ import { h, mount } from '../dom.js';
 import { icon } from '../icons.js';
 import { get } from '../api.js';
 import { setTop, listNav } from '../shell.js';
-import { statusBadge, recoveryChip, button, iconButton, tabs, kbd } from '../components.js';
+import { statusBadge, recoveryChip, button, iconButton, tabs, kbd, chip } from '../components.js';
 import { go } from '../router.js';
 
 const TABS = [{ key: 'all', label: 'All' }, { key: 'running', label: 'Running' }, { key: 'attention', label: 'Needs attention' }, { key: 'recovered', label: 'Recovered' }];
-const STATUSES = [['', 'Any status'], ['running', 'Running'], ['paused', 'Paused'], ['awaiting review', 'Awaiting review'], ['recovering', 'Recovering'], ['idle', 'Idle']];
+const STATUSES = [['', 'Any status'], ['running', 'Running'], ['awaiting approval', 'Needs approval'], ['paused', 'Paused'], ['awaiting review', 'Awaiting review'], ['recovering', 'Recovering'],
+  ['finished', 'Finished'], ['incomplete', 'Incomplete'], ['stopped', 'Stopped'], ['interrupted', 'Interrupted'], ['simulated', 'Simulated'], ['idle', 'Idle']];
 const COLUMNS = ['Session', 'Status', 'Website', 'Actions', 'Checkpoints', 'Recovery', 'Last activity', ''];
 
 export function ago(iso, now = Date.now()) {
@@ -44,6 +45,19 @@ export async function sessionsScreen({ query }) {
     if (sel && sel.scrollIntoView) sel.scrollIntoView({ block: 'nearest' });
   };
 
+  /** With no sessions at all, explain the product and offer the two ways in instead of an empty table. */
+  function firstRun() {
+    if (state.data.counts.all || state.data.counts.archived || state.q || state.site || state.status) return null;
+    const start = (glyph, title, text, label, kind, href, tag) => h('div', { class: 'fr-card' }, h('div', { class: 'fr-t' }, icon(glyph, 15), h('strong', null, title), tag),
+      h('p', null, text), button(label, { kind, onClick: () => { location.hash = href; } }));
+    return h('div', { class: 'first-run' },
+      h('h2', null, 'No agent sessions yet'),
+      h('p', { class: 'muted' }, 'Time Machine records what an AI agent does on a Maritime computer, shows what each action changed, and lets you rewind or undo it — then reads the app back to prove it worked. Actions that cannot be undone are kept and disclosed, never replayed.'),
+      h('div', { class: 'fr-cards' },
+        start('film', 'Try a simulated scenario', 'Four scripted stories (shopping, workplace, irreversible action, recovery conflict), 2–3 minutes each. Nothing real is touched; checks are simulated.', 'Open demonstration mode', 'primary', '#/demo', chip('Simulated', 'warn', 'film')),
+        start('radio', 'Run a live task', 'An agent works on a real Maritime computer. Needs a Maritime key; uses real credit. Changes to the Northwind store can be undone and verified.', 'Start a live task', 'secondary', '#/demo', chip('Live', 'ok', 'radio'))));
+  }
+
   function setFilter(key) { state.filter = key; state.site = ''; load(); }
 
   function render() {
@@ -59,16 +73,17 @@ export async function sessionsScreen({ query }) {
         dblclick: () => open(row),
         keydown: e => { if (e.key === 'Enter') open(row); },
       } },
-      h('div', { class: 't-cell col' }, h('span', { class: 't-title', title: row.title }, row.title), h('span', { class: 't-id' }, 'ses_' + row.id.slice(0, 8))),
+      h('div', { class: 't-cell col' }, h('span', { class: 't-title', title: row.title }, row.title),
+        h('span', { class: 't-id' }, row.simulated ? chip('Simulated', 'warn', 'film') : row.kind === 'live' ? chip('Live · Maritime', 'ok', 'radio') : null, 'ses_' + row.id.slice(0, 8))),
       h('div', { class: 't-cell' }, statusBadge(row.status)),
       h('div', { class: 't-cell t-site' }, row.website ? [icon('globe', 12), h('span', { class: 't-site' }, row.website)] : h('span', { class: 'faint' }, '—')),
       h('div', { class: 't-cell' }, h('span', { class: 't-num' }, String(row.actions))),
       h('div', { class: 't-cell' }, h('span', { class: ['diamond', row.checkpoints ? '' : 'zero'] }), h('span', { class: 't-num' }, String(row.checkpoints))),
       h('div', { class: 't-cell' }, recoveryChip(row.recovery)),
       h('div', { class: 't-cell muted' }, ago(row.last_activity)),
-      h('div', { class: 't-cell t-actions' }, button(row.status === 'running' ? 'Open' : 'Resume', { size: 'sm', onClick: e => { e.stopPropagation(); open(row); } }),
+      h('div', { class: 't-cell t-actions' }, button('Open', { size: 'sm', onClick: e => { e.stopPropagation(); open(row); } }),
         iconButton('scan-search', { box: 26, size: 14, title: 'Inspect', onClick: e => { e.stopPropagation(); open(row); } }),
-        iconButton('archive', { box: 26, size: 14, title: 'Archiving is not available yet', disabled: true })))) : h('div', { class: 'empty-state' }, 'No sessions match.'));
+        iconButton('archive', { box: 26, size: 14, title: 'Archiving is not available yet', disabled: true })))) : firstRun() || h('div', { class: 'empty-state' }, 'No sessions match.'));
     const total = state.data.counts.all;
     mount(foot, h('span', null, `Showing ${rows.length} of ${total} · ${state.data.counts.archived} archived`),
       h('span', { class: 'keys' }, kbd('J'), kbd('K'), h('span', null, 'navigate · ↵ open')));
@@ -84,7 +99,7 @@ export async function sessionsScreen({ query }) {
       state.selected = Math.min(state.selected, Math.max(state.rows.length - 1, 0));
       render();
     } catch (error) {
-      mount(body, h('div', { class: 'empty-state inline-error' }, error.message));
+      mount(body, h('div', { class: 'empty-state inline-error' }, error.message, ' ', button('Try again', { size: 'sm', onClick: load })));
     }
   }
 

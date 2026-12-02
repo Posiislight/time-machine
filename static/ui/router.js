@@ -46,15 +46,29 @@ async function render() {
     if (!m) continue;
     const params = Object.fromEntries(r.names.map((n, i) => [n, decodeURIComponent(m[i + 1])]));
     let el;
+    if (target && target.firstChild) target.classList.add('loading');   // a slow screen shows it is on its way
     try { el = await r.handler({ params, query, path }); } catch (error) {
-      el = h('div', { class: 'screen-error' }, h('strong', null, 'Something went wrong'), h('span', null, error.message));
+      el = errorScreen(error, path);
     }
+    if (target) target.classList.remove('loading');
     if (id !== renderId) { if (el && typeof el.cleanup === 'function') el.cleanup(); return; }   // navigated away while loading
     current = el;
     mount(target, el);
     return;
   }
-  mount(target, h('div', { class: 'screen-error' }, h('strong', null, 'Not found'), h('span', null, path)));
+  mount(target, errorScreen(new Error('There is no page at ' + path + '.'), path, 'Page not found'));
+}
+
+/** An error page that keeps a way out: back to the sessions list, or try the same page again. */
+function errorScreen(error, path, title = null) {
+  const message = error && error.message || 'Unknown error';
+  const missing = /not found/i.test(message);
+  const heading = title || (/reach the Time Machine server/.test(message) ? 'Time Machine is not responding' : missing && path.startsWith('/s/') ? 'Session not found' : 'Something went wrong');
+  const hint = missing && path.startsWith('/s/') ? 'It may have been created on another Time Machine data folder, or the link is mistyped.' : null;
+  return h('div', { class: 'screen-error' }, h('strong', null, heading), h('span', null, message), hint ? h('span', { class: 'muted' }, hint) : null,
+    h('div', { class: 'row', style: 'display:flex;gap:8px;margin-top:8px' },
+      h('a', { class: 'btn btn-primary btn-sm', href: '#/sessions' }, 'Back to sessions'),
+      h('button', { type: 'button', class: 'btn btn-secondary btn-sm', on: { click: () => render() } }, 'Try again')));
 }
 
 export function start(el, fallback = '/sessions') {

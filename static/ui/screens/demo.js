@@ -31,7 +31,7 @@ export function miniTimeline(points) {
 function card(n, scenario, onPlay) {
   const play = button('Play scenario', { kind: 'primary', icon: 'play', onClick: () => onPlay(scenario, play) });
   return h('article', { class: 'card' },
-    h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, h('span', { class: 'card-num' }, String(n)), scenario.title), chip('Recorded', 'warn', 'film')),
+    h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, h('span', { class: 'card-num' }, String(n)), scenario.title), chip('Simulated', 'warn', 'film')),
     h('p', null, scenario.subtitle),
     h('div', { class: 'mini' }, miniTimeline(scenario.timeline)),
     h('ul', null, scenario.steps.map(step => h('li', null, icon('chevron-right', 12), h('span', null, step)))),
@@ -43,8 +43,8 @@ function demoNav() {
   return h('nav', { class: 'left-nav', 'aria-label': 'Sessions' },
     item('layers', 'All sessions', false, '#/sessions'), item('circle-play', 'Demonstration mode', true, '#/demo'), item('archive', 'Archived', false, '#/sessions?filter=archived'),
     h('div', { class: 'nav-spacer' }),
-    h('div', { class: 'note-card' }, h('div', { class: 't' }, icon('film', 13, 'var(--warn)'), 'Recorded'),
-      h('p', null, 'Scenarios replay a saved run. No real website or account is touched.')));
+    h('div', { class: 'note-card' }, h('div', { class: 't' }, icon('film', 13, 'var(--warn)'), 'Simulated'),
+      h('p', null, 'Scenarios are scripted, not recordings of a real agent. No website, computer or account is touched, and every check is simulated.')));
 }
 
 function customTask(configured) {
@@ -71,7 +71,7 @@ function customTask(configured) {
           go('/s/' + created.id);
         } catch (e) { error.textContent = e.message; starting = false; start.disabled = !configured; }
     } };
-    dialog = modal('Start a live task?', h('p', null, 'This starts a Maritime machine and uses real credit. The agent then works on the task by itself; Time Machine records every action so you can rewind it, and asks you before anything it cannot undo.'), [{ label: 'Cancel' }, confirm]);
+    dialog = modal('Start a live task?', h('p', null, 'This starts a Maritime computer and uses real credit. The agent then works on the task by itself. Time Machine records every action; changes to apps it has a probe for (today: the Northwind store) can be undone and read back. Steps that look risky stop and wait for your approval.'), [{ label: 'Cancel' }, confirm]);
   } });
   return h('section', { class: 'custom' },
     h('div', { class: 'custom-head' }, h('div', { class: 't' }, icon('zap', 15, 'var(--ok)'), 'Start a custom agent task'), chip('Live · uses real credit', 'ok', 'radio')),
@@ -79,11 +79,11 @@ function customTask(configured) {
     configured ? h('div', { class: 'custom-row' }, h('label', { class: 'prompt' }, icon('sparkles', 14), input), start)
       : h('div', { class: 'custom-row', style: 'border:1px solid var(--line);border-radius:8px' }, notConnected('Add a Maritime key in Settings')),
     error,
-    h('div', { class: 'notes' }, h('span', null, icon('shield-check', 12), 'Sandboxed browser'), h('span', null, icon('lock', 12), 'Irreversible actions need your approval')));
+    h('div', { class: 'notes' }, h('span', null, icon('shield-check', 12), 'Sandboxed browser'), h('span', null, icon('lock', 12), 'Risky-looking steps wait for your approval')));
 }
 
 export async function demoScreen() {
-  setTop({ title: 'Demonstration mode', status: 'idle', statusPill: pill('Recorded demo', 'warn')});
+  setTop({ title: 'Demonstration mode', status: 'idle', statusPill: pill('Simulated scenarios', 'warn')});
   const [data, app] = await Promise.all([get('/api/ui/demo/scenarios'), appState()]);
   const error = h('p', { class: 'inline-error' });
   const onPlay = async (scenario, button) => {
@@ -94,10 +94,10 @@ export async function demoScreen() {
   };
   return h('div', { class: 'screen' }, demoNav(),
     h('div', { class: 'demo-page' },
-      h('div', null, h('h1', null, 'Try Time Machine on a recorded agent run'),
-        h('p', { class: 'lede' }, 'Each scenario replays a real agent session so you can rewind it. Same interface, same controls — recorded data instead of a live website.')),
+      h('div', null, h('h1', null, 'Try Time Machine on a scripted scenario'),
+        h('p', { class: 'lede' }, 'Each scenario is a hand-written script of what an agent might do, played through the same recovery screens. It is not a recording of a real agent: no website is contacted and every check is simulated. To see real evidence, start a live task below or open a real session.')),
       h('div', { class: 'cards' }, data.scenarios.map((sc, i) => card(i + 1, sc, onPlay))), error,
       customTask(!!app.maritimeConfigured),
       h('div', { class: 'legend-row' },
-        h('span', null, chip('Recorded', 'warn', 'film'), 'saved run, nothing real changes'), h('span', null, chip('Live', 'ok', 'radio'), 'real machine, real side effects'))));
+        h('span', null, chip('Simulated', 'warn', 'film'), 'scripted, nothing real changes, checks are simulated'), h('span', null, chip('Live', 'ok', 'radio'), 'real Maritime computer, real side effects, real read-back'))));
 }

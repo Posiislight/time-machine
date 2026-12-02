@@ -12,8 +12,8 @@ const OUTCOME_PILL = { 'Confirmed restored': 'Successfully restored', 'Reported 
   'Conflict detected': 'Conflict detected', Uncertain: 'Unable to verify' };
 
 const stepIcon = state => RESTORED.includes(state) ? icon('circle-check', 17, 'var(--ok)') : state === 'running' ? h('span', { class: 'spin' }, icon('loader-circle', 17, 'var(--info)'))
-  : state === 'queued' ? icon('circle-dashed', 17, 'var(--tx-3)') : icon('circle-x', 17, 'var(--bad)');
-const stateText = state => RESTORED.includes(state) ? (state === 'Confirmed restored' ? 'verified' : 'reported') : state === 'running' ? 'running' : state === 'queued' ? 'queued' : state.toLowerCase();
+  : state === 'queued' ? icon('circle-dashed', 17, 'var(--tx-3)') : state === 'not run' ? icon('circle-minus', 17, 'var(--tx-3)') : icon('circle-x', 17, 'var(--bad)');
+const stateText = (state, sim) => RESTORED.includes(state) ? (sim ? 'simulated' : state === 'Confirmed restored' ? 'verified' : 'reported') : state === 'running' ? 'running' : state === 'queued' ? 'queued' : state === 'not run' ? 'not run' : state.toLowerCase();
 
 function auditText(e) {
   const d = e.detail || {};
@@ -48,6 +48,7 @@ export async function recoveryScreen({ params, query }) {
       if (!st.effect) continue;
       if (st.state === 'running') out[st.effect] = { label: 'reverting', tone: 'info', icon: 'rotate-ccw', glyph: 'loader-circle', color: 'var(--info)' };
       else if (st.state === 'queued') out[st.effect] = { label: 'queued', tone: 'neutral', icon: 'clock' };
+      else if (st.state === 'not run') out[st.effect] = { label: 'not run', tone: 'neutral', icon: 'circle-minus' };
       else if (RESTORED.includes(st.state)) out[st.effect] = { label: 'reverted', tone: 'ok', icon: 'check', dim: true };
       else out[st.effect] = { label: 'inverse failed', tone: 'bad', icon: 'x', glyph: 'circle-x', color: 'var(--bad)' };
     }
@@ -57,6 +58,7 @@ export async function recoveryScreen({ params, query }) {
   // ---- 07: in progress --------------------------------------------------------------------------------------------------------
   function progressView() {
     const p = S.progress;
+    const sim = !!S.session.simulated;
     const target = p.target;
     const current = p.steps.findIndex(x => x.state === 'running');
     const stepNo = current >= 0 ? current + 1 : Math.min(p.done + p.failed + 1, p.total || 1);
@@ -66,27 +68,32 @@ export async function recoveryScreen({ params, query }) {
       h('div', { class: 'grow' },
         h('div', { class: 'rec-title' }, S.result && S.result.running ? h('span', { class: 'spin' }, icon('loader-circle', 20)) : icon('history', 20),
           h('h1', null, 'Restoring ' + (target ? 'main to ' + target : 'your selection')), chip(`step ${stepNo} of ${p.total || p.steps.length}`, 'info')),
-        h('p', null, [`Started ${clock(p.started)}`, `${duration(p.elapsed)} elapsed`, 'agent paused', 'nothing is marked restored until it is verified'].join(' · '))),
+        h('p', null, [`Started ${clock(p.started)}`, `${duration(p.elapsed)} elapsed`, sim ? 'simulated — no website is contacted' : S.session.control.state === 'paused' ? 'agent paused' : null,
+          sim ? null : 'nothing is marked restored until it is read back'].filter(Boolean).join(' · '))),
       button(S.pausing ? 'Pausing after this step…' : 'Pause after this step', { icon: 'pause', disabled: S.pausing || !(S.result && S.result.running), onClick: async () => {
         S.pausing = true; render(); try { await post('/api/ui/session/pause-step', { session: id }); } catch (e) { S.error = e.message; }
       } }),
       button('Abort', { kind: 'danger', icon: 'circle-x', disabled: !(S.result && S.result.running), onClick: async () => { try { await post('/api/ui/session/abort', { session: id }); } catch (e) { S.error = e.message; render(); } } }));
     const segs = h('div', { class: 'segs', role: 'img', 'aria-label': `${p.done} of ${p.steps.length} steps completed` },
-      p.steps.map(st => h('span', { class: ['segbar', RESTORED.includes(st.state) ? 'done' : st.state === 'running' ? 'run' : st.state === 'queued' ? 'wait' : 'fail'] })));
+      p.steps.map(st => h('span', { class: ['segbar', RESTORED.includes(st.state) ? 'done' : st.state === 'running' ? 'run' : st.state === 'queued' || st.state === 'not run' ? 'wait' : 'fail'] })));
     const legend = h('div', { class: 'seg-legend' },
       h('span', { class: 'lg ok' }, `${p.done} completed`), h('span', { class: 'lg info' }, `${p.running} running`), h('span', { class: 'lg' }, `${p.queued} pending`),
-      h('span', { class: 'lg bad' }, `${p.failed} failed`), h('span', { class: 'lg shield' }, icon('shield-check', 12), `${verified} / ${p.fields.length} checks verified`));
+      h('span', { class: 'lg bad' }, `${p.failed} failed`), p.not_run ? h('span', { class: 'lg' }, `${p.not_run} not run`) : null,
+      h('span', { class: 'lg shield' }, icon(sim ? 'film' : 'shield-check', 12), `${verified} / ${p.fields.length} checks ${sim ? 'simulated' : 'verified'}`));
     const list = h('div', { class: 'ops' }, p.steps.map((st, i) => h('div', { class: ['op', st.state === 'running' && 'on'] },
       h('span', { class: 'op-ico' }, stepIcon(st.state)),
       h('div', { class: 'op-body' },
         h('div', { class: 'op-line' }, h('span', { class: 'faint mono' }, String(i + 1)), h('strong', { title: st.detail }, st.title || st.detail || st.step), h('span', { class: 'grow' }),
-          h('span', { class: ['mono', 'op-state', RESTORED.includes(st.state) ? 'ok' : st.state === 'queued' || st.state === 'running' ? '' : 'bad'] }, (st.seconds ? st.seconds + ' s · ' : '') + stateText(st.state))),
+          h('span', { class: ['mono', 'op-state', RESTORED.includes(st.state) ? 'ok' : ['queued', 'running', 'not run'].includes(st.state) ? '' : 'bad'] }, (st.seconds ? st.seconds + ' s · ' : '') + stateText(st.state, sim))),
         st.how || st.seq ? h('div', { class: 'op-how mono' }, icon('corner-down-right', 11), h('span', null, [st.how, st.seq ? 'undoes #' + st.seq : null].filter(Boolean).join(' · '))) : null))));
     const chips = p.fields.length ? h('div', { class: 'vp' }, h('span', { class: 'eyebrow' }, 'Verification progress'),
       h('div', { class: 'vp-chips' }, p.fields.map(f => chip(f.field, f.state === 'verified' ? 'ok' : f.state === 'running' ? 'info' : f.state === 'failed' ? 'bad' : 'neutral',
         f.state === 'verified' ? 'check' : f.state === 'running' ? 'loader-circle' : f.state === 'failed' ? 'x' : 'circle-dashed')))) : null;
-    const frame = h('div', { class: 'rec-frame' }, h('div', { class: 'rec-frame-head' }, chip('live', 'ok', 'radio'), h('span', { class: 'mono' }, S.frame && S.frame.connected ? 'live view' : 'no live view'),
-      h('span', { class: 'grow' }), h('span', { class: 'faint' }, 'Time Machine is driving this browser · input locked')), liveFrame(S.frame));
+    const connected = !!(S.frame && S.frame.connected);
+    const frame = sim ? h('div', { class: 'rec-frame' }, h('div', { class: 'rec-frame-head' }, chip('simulated', 'warn', 'film'), h('span', { class: 'mono' }, 'no computer')),
+      h('div', { class: 'not-connected' }, icon('film', 18, 'var(--warn)'), h('span', null, 'Simulated session: reversals are played from the script. There is no browser to show.')))
+      : h('div', { class: 'rec-frame' }, h('div', { class: 'rec-frame-head' }, connected ? chip('live', 'ok', 'radio') : chip('no live view', 'neutral', 'circle-dashed'), h('span', { class: 'mono' }, connected ? 'live view' : 'not connected'),
+      h('span', { class: 'grow' }), connected ? h('span', { class: 'faint' }, 'Time Machine is restoring through the app’s API; the page may change') : null), liveFrame(S.frame));
     return [head, segs, legend, S.error ? h('p', { class: 'inline-error pad' }, S.error) : null,
       stopped ? h('div', { class: 'pad' }, callout('warn', stopped === 'paused' ? 'Recovery paused after a step' : 'Recovery aborted', 'Steps that did not run are not marked restored.', 'triangle-alert')) : null,
       h('div', { class: 'rec-split' }, h('div', { class: 'rec-ops' }, h('div', { class: 'rb-sec-head pad' }, h('span', { class: 'eyebrow' }, 'Inverse operations'), h('span', { class: 'faint' }, 'runs newest → oldest')), list, chips), frame)];
@@ -102,9 +109,9 @@ export async function recoveryScreen({ params, query }) {
     const tone = rep.tone;
     const accepted = S.audit.some(e => e.kind === 'discrepancy_accepted');
     const branchName = query.branch || (S.session.branches.find(b => b.status === 'draft' && rep.args && b.checkpoint === rep.args.checkpoint) || {}).name;
-    const verifiedAll = tone === 'ok' && !rep.counts.mismatch && !rep.counts.unverified;
+    const verifiedAll = tone === 'ok' && !rep.counts.mismatch && !rep.counts.unverified && !rep.simulated;
     const summary = [
-      rep.checks ? `${rep.counts.match} of ${rep.checks} checks match ${rep.target}` : `No values were compared`,
+      rep.checks ? `${rep.counts.match} of ${rep.checks} ${rep.simulated ? 'simulated checks' : 'checks'} match ${rep.target}` : `No values were compared`,
       rep.counts.mismatch ? plural(rep.counts.mismatch, 'mismatch', 'mismatches') : null, rep.counts.unverified ? `${rep.counts.unverified} unverified` : null,
       `${rep.operations.done} of ${rep.operations.total} inverse operations succeeded`, `finished ${clock(rep.finished)}`, duration(rep.duration), rep.run,
       rep.paused ? 'agent stays paused' : null].filter(Boolean).join(' · ');
@@ -113,27 +120,28 @@ export async function recoveryScreen({ params, query }) {
       try { if (name) await post('/api/ui/branch/activate', { session: id, name }); await post('/api/ui/session/resume', { session: id }); go('/s/' + id); } catch (e) { S.error = e.message; S.busy = false; render(); }
     };
     const outcome = rep.outcome ? h('div', { class: 'outcome tone-' + rep.outcome.tone, role: 'status' }, icon(rep.outcome.tone === 'ok' ? 'shield-check' : 'triangle-alert', 16),
-      h('div', { class: 'outcome-text' }, h('strong', null, rep.outcome.text),
+      h('div', { class: 'outcome-text' }, h('strong', null, rep.outcome.text), rep.simulated ? h('span', null, 'Simulated: no website was contacted.') : null,
         rep.outcome.refreshed === true ? h('span', null, 'The page in the agent browser was reloaded.') : rep.outcome.refreshed === false ? h('span', null, 'The page could not be reloaded; use Reload live view on the workspace.') : null)) : null;
     const head = h('div', { class: ['rec-head', 'banner', 'tone-' + tone] },
       h('span', { class: 'shield' }, icon(verifiedAll ? 'shield-check' : 'shield-alert', 22)),
-      h('div', { class: 'grow' }, h('div', { class: 'rec-title' }, h('h1', null, rep.headline), pill(OUTCOME_PILL[rep.state] || rep.state, tone)), h('p', null, summary)),
+      h('div', { class: 'grow' }, h('div', { class: 'rec-title' }, h('h1', null, rep.headline), rep.simulated ? pill('Simulated', 'warn') : null,
+        pill(rep.only_kept ? 'Restored · irreversible kept' : (rep.simulated && RESTORED.includes(rep.state) ? 'Simulated restore' : OUTCOME_PILL[rep.state] || rep.state), tone)), h('p', null, summary)),
       button('Audit log', { icon: 'file-text', onClick: openAudit }),
       ...(tone === 'ok' || accepted ? [
         branchName ? button('Continue on ' + branchName, { icon: 'git-branch', disabled: S.busy, onClick: () => resume(branchName) }) : null,
         button('Resume agent on main', { kind: 'primary', icon: 'play', disabled: S.busy, onClick: () => resume(null) })] : []));
-    const rows = h('div', { class: 'evat' }, h('div', { class: 'evat-head' }, h('span', null, 'Field'), h('span', null, 'Expected · ' + rep.target), h('span', null, 'Actual · live now'), h('span', null, 'Source'), h('span', null, 'Result')),
-      rep.rows.map(r => { const [t, g, label] = RESULT[r.result]; return h('div', { class: 'evat-row' }, h('span', null, r.field), h('span', { class: 'mono' }, String(r.expected ?? '—')),
+    const rows = h('div', { class: 'evat' }, h('div', { class: 'evat-head' }, h('span', null, 'Field'), h('span', null, 'Expected · ' + rep.target), h('span', null, rep.simulated ? 'Actual · simulated' : 'Actual · read back now'), h('span', null, 'Source'), h('span', null, 'Result')),
+      rep.rows.map(r => { const [t, g, base] = RESULT[r.result]; const label = rep.simulated && r.result !== 'unverified' ? 'Sim. ' + base.toLowerCase() : base; return h('div', { class: 'evat-row' }, h('span', null, r.field), h('span', { class: 'mono' }, String(r.expected ?? '—')),
         h('span', { class: ['mono', r.result !== 'match' && 'tone-' + t, r.result !== 'match' && 'tinted'] }, String(r.actual ?? '—')), h('span', { class: 'mono faint' }, r.source),
         h('span', { class: 'res tone-' + t }, icon(g, 13), label)); }));
     const tallies = h('div', { class: 'tallies' }, chip(rep.counts.match + ' match', 'ok', 'check'), rep.counts.mismatch ? chip(rep.counts.mismatch + ' mismatch', 'bad', 'x') : null,
       rep.counts.unverified ? chip(rep.counts.unverified + ' unverified', 'warn', 'circle-help') : null);
     const failed = rep.failed.map(f => h('div', { class: 'failcard' },
-      h('div', { class: 'fail-head' }, icon('circle-x', 15, 'var(--bad)'), h('strong', null, `Step ${f.order} · ${f.detail}${f.seq ? ' (undoes #' + f.seq + ')' : ''}`), h('span', { class: 'grow' }), f.http ? h('span', { class: 'mono bad' }, f.http) : chip(f.state, 'bad')),
-      f.request ? h('pre', { class: 'raw' }, f.request + (f.response ? '\n' + f.response : '')) : null,
+      h('div', { class: 'fail-head' }, icon('circle-x', 15, 'var(--bad)'), h('strong', { title: f.detail || '' }, `Step ${f.order} · ${f.title || f.detail}${f.seq ? ' (undoes #' + f.seq + ')' : ''}`), h('span', { class: 'grow' }), f.http ? h('span', { class: 'mono bad' }, (rep.simulated ? 'scripted ' : '') + f.http) : chip(f.state, 'bad')),
+      f.request ? h('pre', { class: 'raw' }, (rep.simulated ? '# scripted response — no request was sent\n' : '') + f.request + (f.response ? '\n' + f.response : '')) : null,
       f.evidence ? h('p', null, f.evidence) : null));
     const outside = rep.kept.length ? h('section', { class: 'rb-sec' }, h('span', { class: 'eyebrow' }, 'Outside the restore scope'),
-      rep.kept.map(k => h('div', { class: 'stay-row boxed' }, icon('mail', 14), h('span', { class: 'grow' }, k.detail), h('span', { class: 'faint' }, 'Irreversible — stays; not counted as a discrepancy')))) : null;
+      rep.kept.map(k => h('div', { class: 'stay-row boxed' }, icon(k.icon || 'lock', 14), h('span', { class: 'grow' }, k.detail), h('span', { class: 'faint' }, 'Irreversible — kept, never replayed; not counted as a discrepancy')))) : null;
     const interrupted = rep.interrupted ? callout('warn', rep.interrupted === 'paused' ? 'Recovery paused after a step' : 'Recovery aborted', 'Steps that did not run are not marked restored.', 'triangle-alert') : null;
     const bodyLeft = h('div', { class: 'rec-col' }, interrupted, h('div', { class: 'rb-sec-head' }, h('span', { class: 'eyebrow' }, 'Expected vs actual state'), tallies),
       rep.rows.length ? rows : emptyState('No values were compared for this recovery.'),
@@ -152,10 +160,11 @@ export async function recoveryScreen({ params, query }) {
         : [h('div', { class: 'rb-sec-head' }, h('span', { class: 'eyebrow' }, 'Evidence')),
           h('div', { class: 'ev-steps' }, rep.evidence.map(ev => h('div', { class: 'e' }, icon(RESTORED.includes(ev.state) ? 'check' : 'x', 12, RESTORED.includes(ev.state) ? 'var(--ok)' : 'var(--bad)'),
             h('span', null, ev.detail + (ev.text ? ' — ' + ev.text : ''))))),
-          h('p', { class: 'muted small' }, 'A rollback is only labelled restored when every check was read back from the live site. Checks that can’t be read are reported as unverified.')],
+          h('p', { class: 'muted small' }, rep.simulated ? 'Simulated: these checks come from the scenario script, not from a read of any app. In a real session each value is read back from the app’s API.'
+            : 'A rollback is only labelled restored when every check was read back from the app. Checks that can’t be read are reported as unverified.')],
       rep.unverified_note ? h('div', { class: 'callout tone-warn note-end' }, icon('circle-help', 14), h('div', { class: 'callout-text' }, h('span', null, rep.unverified_note))) : null);
-    if (rep.demo) bodyRight.appendChild(h('p', { class: 'muted small' }, 'Recorded demo: this recovery was simulated from the recording. Nothing was sent to any website.'));
-    return [outcome ? h('div', { class: 'pad' }, outcome) : null, head, h('div', { class: 'rec-split report' }, bodyLeft, bodyRight)];
+    const simNote = rep.simulated ? h('div', { class: 'pad' }, callout('warn', 'Simulated recovery', 'This scenario is scripted. Every value and check below comes from the script; no website, API or account was contacted.', 'film')) : null;
+    return [simNote, outcome ? h('div', { class: 'pad' }, outcome) : null, head, h('div', { class: 'rec-split report' }, bodyLeft, bodyRight)];
   }
 
   function choose(key) {
@@ -177,7 +186,7 @@ export async function recoveryScreen({ params, query }) {
   // ---- shell ----------------------------------------------------------------------------------------------------------------
   function render() {
     const s = S.session;
-    setTop({ title: s.title, status: s.status, mode: s.title.startsWith('[Demo]') ? 'Recorded demo' : null, sessionId: id, branches: s.branches.length });
+    setTop({ title: s.title, status: s.status, simulated: s.simulated, sessionId: id, branches: s.branches.length });
     mount(left, historyColumn({ title: 'Execution history', effects: effects(), tags: tags(), selected: null }));
     const body = S.mode === 'progress' ? progressView() : S.mode === 'report' ? reportView()
       : S.mode === 'error' ? [h('div', { class: 'rec-empty' }, callout('bad', 'The recovery did not run', S.result.error, 'triangle-alert'), button('Back to the workspace', { onClick: () => go('/s/' + id) }))]

@@ -8,6 +8,22 @@ import { chip, reversibility, checkpointTag, button, iconButton, segmented, kbd,
 import { inspector } from './inspector.js';
 
 const pad = n => String(n).padStart(2, '0');
+const clip = (text, n) => { const s = String(text || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+
+/** Plain words for a computer action: {action:'left_click', coordinate:[x,y]} -> 'click at (812, 440)'. */
+function describeAction(a) {
+  if (!a) return 'take one step';
+  const at = Array.isArray(a.coordinate) ? ` at (${a.coordinate.join(', ')})` : '';
+  switch (a.action) {
+    case 'left_click': return 'click' + (a.label ? ` “${clip(a.label, 40)}”` : at);
+    case 'double_click': return 'double-click' + at;
+    case 'type': return `type “${clip(a.text, 60)}”`;
+    case 'key': return `press ${a.text}`;
+    case 'scroll': return 'scroll ' + (a.scroll_direction || '');
+    case 'navigate': return 'open ' + (a.url || 'a page');
+    default: return a.action || 'take one step';
+  }
+}
 const MODES = [{ key: 'live', label: 'Live browser', icon: 'radio' }, { key: 'hist', label: 'Historical state', icon: 'history' }, { key: 'cmp', label: 'Compare', icon: 'columns-2' }];
 
 function statusGlyph(effect) {
@@ -21,17 +37,47 @@ function statusGlyph(effect) {
 
 const queued = e => !e.time && ['awaiting_approval', 'held', 'pending', 'unknown'].includes(e.status);
 
+/** The agent's held step, from the auto-run status (new servers say state 'awaiting_approval'; older ones only send a suggestion). */
+function suggestionFrom(auto) {
+  if (!auto || auto.running) return null;
+  const sug = auto.suggestion;
+  if (!sug || !sug.action) return null;
+  if (auto.state && auto.state !== 'awaiting_approval') return null;
+  return sug;
+}
+
+/** Live runs are mostly clicks and page reads. Runs of 3+ consecutive steps that changed nothing fold into one row. */
+const GROUP_MIN = 3;
+function groupRows(rows, keepOpen) {
+  const out = [];
+  let run = [];
+  const flush = () => {
+    if (run.length >= GROUP_MIN && !run.some(r => keepOpen(r.e))) out.push({ group: run });
+    else out.push(...run);
+    run = [];
+  };
+  for (const r of rows) {
+    if (r.e.significant === false) run.push(r); else { flush(); out.push(r); }
+  }
+  flush();
+  return out;
+}
+
 export async function workspaceScreen({ params, query }) {
   const id = params.id;
   const S = { data: await get('/api/ui/session', { id }), mode: 'live', selected: query.a || null, detail: null, tab: 'overview', checked: new Set(), filter: '', type: '',
     suggestion: null, reloadMsg: null, reloading: false, auto: { running: false, steps: 0, done: false, reason: null }, chatBusy: false, frameTimer: null, pollTimer: null, frame: null, lastJson: '' };
   try { S.auto = await get('/api/ui/autorun/status', { id }); } catch (_) { /* older server */ }
+  // A simulated session has no computer to watch, and a session without a computer has no live view: open on the recorded state.
+  if (S.data.simulated || S.data.computer === false) S.mode = 'hist';
+  S.suggestion = suggestionFrom(S.auto);
+  S.expanded = new Set();   // groups of look/navigate steps the person opened
   S.lastJson = JSON.stringify([S.data, S.auto]);
   if (!S.data.effects.some(e => e.id === S.selected)) S.selected = null;
 
   const effects = () => S.data.effects;
   const indexOf = eid => effects().findIndex(e => e.id === eid);
-  const demo = () => S.data.title.startsWith('[Demo]');
+  const demo = () => !!S.data.simulated;
   const ckptBefore = index => S.data.checkpoints.filter(c => c.position <= index + 1).pop() || null;
   const path = (suffix, q) => '/s/' + id + suffix + (q ? '?' + new URLSearchParams(q).toString() : '');
 
@@ -82,10 +128,24 @@ export async function workspaceScreen({ params, query }) {
     return el;
   }
 
+  function groupRow(members) {
+    const key = members[0].e.id;
+    const open = S.expanded.has(key);
+    const first = members[0].i + 1, last = members[members.length - 1].i + 1;
+    const head = h('button', { type: 'button', class: 'act-row act-group', 'aria-expanded': String(open), title: 'Steps that only clicked, typed, scrolled or read the page. The app state did not change.',
+      on: { click: () => { open ? S.expanded.delete(key) : S.expanded.add(key); renderRows(); } } },
+      h('span', { class: 'act-ico' }, icon(open ? 'chevron-down' : 'chevron-right', 15, 'var(--tx-3)')),
+      h('span', { class: 'act-main' },
+        h('span', { class: 'act-line' }, h('span', { class: 'act-title muted' }, `${members.length} steps with no change to the app`)),
+        h('span', { class: 'act-meta' }, h('span', null, `#${pad(first)}–#${pad(last)}`), h('span', { class: 'tool' }, 'look · click · type'), reversibility('read-only'))));
+    return open ? [head, ...members.map(({ e, i }) => { const el = row(e, i); el.classList.add('in-group'); return el; })] : head;
+  }
+
   function renderRows() {
     const rows = effects().map((e, i) => ({ e, i })).filter(({ e }) => (!S.type || e.tool === S.type)
       && (!S.filter || ((e.title || '') + ' ' + e.description + ' ' + e.tool).toLowerCase().includes(S.filter)));
-    mount(list, rows.length ? rows.map(({ e, i }) => row(e, i)) : emptyState(effects().length ? 'No actions match the filter.' : 'The agent has not done anything yet.'));
+    const grouped = S.filter || S.type ? rows : groupRows(rows, e => S.selected === e.id || S.checked.has(e.id));
+    mount(list, rows.length ? grouped.map(r => r.group ? groupRow(r.group) : row(r.e, r.i)) : emptyState(effects().length ? 'No actions match the filter.' : 'The agent has not done anything yet.'));
     countLabel.textContent = String(effects().length);
     const picked = S.checked.size ? [...S.checked] : (S.selected ? [S.selected] : []);
     const skipped = picked.length - undoable(picked).length;
@@ -128,20 +188,28 @@ export async function workspaceScreen({ params, query }) {
     else if (status === 'recovering') text = [icon('loader-circle', 14, 'var(--info)'), h('span', null, 'Agent paused · recovery running')];
     else if (status === 'awaiting review') text = [icon('triangle-alert', 14, 'var(--warn)'), h('span', null, 'Recovery needs review')];
     else if (S.data.forwarding) text = [icon('loader-circle', 14, 'var(--info)'), h('span', null, 'Rolling forward…')];
+    else if (currentRewind() && currentRewind().kind !== 'forward' && !currentRewind().checkpoint) text = [icon('undo-2', 14, 'var(--warn)'), h('span', null,
+      `Selective rollback · undid ${currentRewind().steps.map(n => '#' + pad(n)).join(', ')} · other steps still in effect`)];
     else if (currentRewind() && currentRewind().kind !== 'forward' && S.data.position && S.data.position.seq !== now + 1) text = [icon('history', 14, 'var(--warn)'), h('span', null,
-      S.data.position.seq ? `Rewound · at step ${S.data.position.seq} · ${S.data.position.title}` : 'Rewound · at the start')];
+      `Rewound to ${currentRewind().checkpoint || 'a checkpoint'} · ` + (S.data.position.seq ? `at step ${S.data.position.seq} · ${S.data.position.title}` : 'at the start'))];
     else if (S.data.recovering) text = [icon('loader-circle', 14, 'var(--info)'), h('span', null, 'Rolling back…')];
-    else if (at) text = [icon('circle-check', 14, 'var(--ok)'), h('span', null, `Step ${now + 1} · ${at.title || at.description}`)];
+    else if (at) { text = [icon('circle-check', 14, 'var(--ok)'), h('span', null, `Step ${now + 1} · ${at.title || at.description}`)]; text.simDefault = true; }
     const running = c.state === 'running';
-    if (running && S.auto.running) text = [icon('loader-circle', 14, 'var(--info)'), h('span', null, 'Agent is working, step ' + (S.auto.steps + 1))];
-    else if (running && S.auto.reason && !S.auto.done && effects().length) text = [icon('circle-alert', 14, 'var(--warn)'), h('span', null, 'Agent ended: ' + S.auto.reason)];
+    const sim = demo();
+    if (sim) { if (!text || text.simDefault) text = [icon('film', 14, 'var(--warn)'), h('span', null, `Simulated · ${effects().length} scripted steps · no agent is running`)]; }
+    else if (running && S.auto.running) text = [icon('loader-circle', 14, 'var(--info)'), h('span', null, 'Agent is working, step ' + (S.auto.steps + 1))];
+    else if (S.suggestion) text = [icon('octagon-pause', 14, 'var(--warn)'), h('span', null, 'Agent stopped · waiting for your approval')];
+    else if (S.auto.state === 'interrupted') text = [icon('circle-alert', 14, 'var(--bad)'), h('span', null, 'Agent interrupted: the server restarted during the run. Nothing is running now.')];
+    else if (['completed', 'finished'].includes(S.auto.state) || (S.auto.done && !S.auto.state)) text = [icon('circle-check', 14, 'var(--ok)'), h('span', null, 'Agent finished' + (S.auto.reason ? ': ' + S.auto.reason : ''))];
+    else if (S.auto.reason && effects().length) text = [icon('circle-alert', 14, 'var(--warn)'), h('span', null, 'Agent ended: ' + S.auto.reason)];
+    const noControl = sim ? 'Simulated session: there is no agent to pause or stop' : null;
     mount(stateSlot, h('div', { class: 'agent-state' }, text),
       h('span', { class: 'tb-sep' }),
       h('div', { class: 'ctl' },
-        button(running ? 'Pause' : 'Resume', { size: 'sm', icon: running ? 'pause' : 'play', onClick: () => control(running ? 'pause' : 'resume') }),
-        button('Stop', { size: 'sm', icon: 'square', disabled: c.state === 'stopped', onClick: () => control('stop') })));
+        button(running ? 'Pause' : 'Resume', { size: 'sm', icon: running ? 'pause' : 'play', disabled: !!noControl, title: noControl, onClick: () => control(running ? 'pause' : 'resume') }),
+        button('Stop', { size: 'sm', icon: 'square', disabled: !!noControl || c.state === 'stopped', title: noControl, onClick: () => control('stop') })));
     mount(modeSlot, segmented(MODES, S.mode, setMode));
-    setTop({ title: S.data.title, status: S.data.status, mode: demo() ? 'Recorded demo' : null, branch: 'main', branches: S.data.branches.length, sessionId: id });
+    setTop({ title: S.data.title, status: S.data.status, simulated: demo(), branch: 'main', branches: S.data.branches.length, sessionId: id });
   }
 
   const toolbar = h('div', { class: 'ws-toolbar' }, modeSlot, stateSlot);
@@ -169,7 +237,7 @@ export async function workspaceScreen({ params, query }) {
     return browserFrame({ hist: true, url: host, rest, chipEl: chip('snapshot', 'info'),
       banner: h('div', { class: 'snap-banner' }, icon('history', 13, 'var(--info)'), h('strong', null, `Historical snapshot · after #${pad(index + 1)}${e.time ? ' · ' + e.time : ''}`),
         h('span', null, 'Read-only reconstruction — not the live site. Interactions are disabled.')),
-      body: h('div', { class: 'recon' }, h('h2', null, d.what), h('div', { class: 'sub' }, 'Recorded state around this action'),
+      body: h('div', { class: 'recon' }, h('h2', null, d.what), h('div', { class: 'sub' }, demo() ? 'Scripted state around this action (simulated)' : 'Recorded state around this action'),
         h('div', { class: 'recon-cols' }, col('Before', r => r.before, false), col('After', r => r.after, true))) });
   }
 
@@ -184,7 +252,7 @@ export async function workspaceScreen({ params, query }) {
   }
 
   async function pollFrame() {
-    if (S.mode !== 'live' || document.hidden) return;
+    if (S.mode !== 'live' || document.hidden || demo()) return;
     try { S.frame = await get('/api/ui/live/frame', { id }); } catch (e) { S.frame = { connected: false, reason: e.message }; }
     if (S.mode === 'live') renderStage();
   }
@@ -225,6 +293,9 @@ export async function workspaceScreen({ params, query }) {
   }
 
   function livePane() {
+    if (demo()) return h('div', { class: 'live-wrap' }, h('div', { class: 'browser' }, liveRibbon(), h('div', { class: 'not-connected' }, icon('film', 18, 'var(--warn)'),
+      h('strong', null, 'Simulated session: there is no computer or browser'), h('span', { class: 'muted' }, 'This scenario is scripted. Use Historical state to see each step’s recorded before and after.'),
+      button('Show historical state', { size: 'sm', icon: 'history', onClick: () => setMode('hist') }))));
     const f = S.frame;
     const r = currentRewind();
     const liveChip = S.data.recovering ? chip('rolling back', 'info', 'loader-circle') : S.data.forwarding ? chip('rolling forward', 'info', 'loader-circle')
@@ -234,7 +305,7 @@ export async function workspaceScreen({ params, query }) {
       : !f.connected ? h('div', { class: 'browser' }, liveRibbon(), notConnected(f.reason))
         : browserFrame({ url: f.stale ? 'live view (computer idle, last picture)' : 'live view', chipEl: f.stale ? chip('computer idle', 'warn', 'history') : liveChip, banner: liveRibbon(),
           body: h('img', { alt: 'Live view of the agent computer', src: 'data:' + f.mime + ';base64,' + f.image }) });
-    const bar = h('div', { class: 'live-bar' }, button(S.reloading ? 'Reloading…' : 'Reload live view', { size: 'sm', icon: 'rotate-cw', disabled: S.reloading, onClick: reload,
+    const bar = h('div', { class: 'live-bar' }, button(S.reloading ? 'Reloading…' : 'Reload live view', { size: 'sm', icon: 'rotate-cw', disabled: S.reloading || S.data.computer === false, onClick: reload,
       title: 'Reloads the page in the agent browser so it shows the current state of the site' }),
       S.reloadMsg ? h('span', { class: 'live-msg tone-' + S.reloadMsg.tone }, S.reloadMsg.text) : null);
     return h('div', { class: 'live-wrap' }, bar, inner);
@@ -255,6 +326,10 @@ export async function workspaceScreen({ params, query }) {
   const input = h('input', { type: 'text', placeholder: 'Tell the agent what to do next — e.g. “keep paper at 10 boxes, then check out”', 'aria-label': 'Instruction for the agent',
     on: { keydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } } } });
   const sendButton = h('button', { type: 'button', class: 'send', title: 'Send (Enter)', 'aria-label': 'Send instruction', on: { click: () => send() } }, icon('arrow-up', 14));
+  if (S.data.simulated) {
+    input.disabled = true; sendButton.disabled = true;
+    input.placeholder = 'Simulated session — there is no agent to instruct. Start a live task from Demonstration mode.';
+  }
 
   async function send() {
     const text = input.value.trim();
@@ -269,17 +344,22 @@ export async function workspaceScreen({ params, query }) {
     S.chatBusy = false; sendButton.disabled = false;
   }
 
-  async function approve() {
+  /** Approve or decline the agent's held step. The server runs an approved step once, through the ledger, then the agent resumes. */
+  async function decide(kind) {
     const s = S.suggestion;
+    if (!s || S.deciding) return;
+    S.deciding = kind; S.chatError = null; renderChat();
     try {
-      const doc = await get('/api/session', { id });
-      const res = doc.document.resources;
-      const computer = ((res.computer || {}).state || {}).id || (((res.agent || {}).state) || {}).computer;
-      if (!computer) throw new Error('No computer is attached to this session');
-      await post('/api/live/action', { session: id, computer, action: s.action, description: s.explanation || 'Approved suggestion' });
-      S.suggestion = null; S.chatError = null;
+      if (!s.id) throw new Error('This server cannot run approved steps yet (no suggestion id). Update Time Machine, or do the step yourself in the live view.');
+      const status = await post('/api/ui/autorun/' + kind, { session: id, suggestion: s.id });
+      S.auto = status || S.auto;
+      S.suggestion = null;
+      S.notice = kind === 'approve' ? 'Approved. The step runs once and is recorded (a message is held for 20 s first); the agent then continues.' : 'Declined. Nothing ran and the agent stopped.';
       await refresh(true);
-    } catch (e) { S.chatError = e.message; renderChat(); }
+    } catch (e) {
+      S.chatError = (kind === 'approve' ? 'Could not approve: ' : 'Could not decline: ') + (/not found|404/i.test(e.message) ? 'this server has no approval route yet.' : e.message);
+    }
+    S.deciding = null; renderChat(); renderToolbar();
   }
 
   const dismissed = run => { try { return localStorage.getItem('tm-outcome-' + id) === run; } catch (_) { return false; } };
@@ -297,11 +377,12 @@ export async function workspaceScreen({ params, query }) {
       return;
     }
     const o = S.data.outcome, latest = (S.data.rewinds || []).find(x => x.latest);
-    if (!o || dismissed(o.run) || (latest && latest.kind === 'forward')) { clear(bannerSlot); return; }   // a later roll forward replaced that result
-    const note = o.refreshed === true ? 'The page in the agent browser was reloaded.' : o.refreshed === false ? 'The page could not be reloaded; use Reload live view.' : null;
+    if (!o || dismissed(o.run) || o.superseded || (latest && latest.kind === 'forward')) { clear(bannerSlot); return; }   // a later roll forward or agent step replaced that result
+    const note = o.simulated ? 'Simulated: no website was contacted.' : o.refreshed === true ? 'The page in the agent browser was reloaded.' : o.refreshed === false ? 'The page could not be reloaded; use Reload live view.' : null;
     mount(bannerSlot, h('div', { class: 'outcome tone-' + o.tone, role: 'status' }, icon(o.tone === 'ok' ? 'shield-check' : 'triangle-alert', 16),
       h('div', { class: 'outcome-text' }, h('strong', null, o.text), note ? h('span', null, note) : null),
-      button('Reload live view', { size: 'sm', icon: 'rotate-cw', onClick: () => { setMode('live'); reload(); } }),
+      button('Open report', { size: 'sm', icon: 'file-text', onClick: () => go('/s/' + id + '/recovery') }),
+      demo() ? null : button('Reload live view', { size: 'sm', icon: 'rotate-cw', onClick: () => { setMode('live'); reload(); } }),
       iconButton('x', { box: 24, size: 13, title: 'Dismiss', onClick: () => { try { localStorage.setItem('tm-outcome-' + id, o.run); } catch (_) { /* private mode */ } renderBanner(); } })));
   }
 
@@ -309,8 +390,15 @@ export async function workspaceScreen({ params, query }) {
     const log = S.data.chat.slice(-4);
     mount(chatSlot,
       log.length ? h('div', { class: 'chat-log' }, log.map(m => h('div', { class: 'chat-msg' }, h('span', { class: 'who' }, m.role === 'user' ? 'You' : m.role === 'system' ? 'Time Machine' : 'Agent'), h('span', null, m.text)))) : null,
-      S.suggestion ? h('div', { class: 'suggest' }, icon('sparkles', 14, 'var(--info)'), h('span', { class: 'grow' }, S.suggestion.explanation || 'The agent suggests one action.'),
-        button('Approve', { size: 'sm', kind: 'primary', onClick: approve }), button('Dismiss', { size: 'sm', onClick: () => { S.suggestion = null; renderChat(); } })) : null,
+      S.suggestion ? h('div', { class: 'suggest', role: 'alert' }, icon('octagon-pause', 14, 'var(--warn)'),
+        h('div', { class: 'grow suggest-text' }, h('strong', null, 'The agent wants to: ' + describeAction(S.suggestion.action)),
+          S.suggestion.why ? h('span', null, 'Why it stopped: ' + S.suggestion.why) : null,
+          S.suggestion.explanation ? h('span', { class: 'muted', title: S.suggestion.explanation }, 'Agent’s note: ' + clip(S.suggestion.explanation, 140)) : null),
+        S.suggestion.approvable === false ? h('span', { class: 'faint', title: S.suggestion.why || '' }, 'Do this step yourself') :
+        button(S.deciding === 'approve' ? 'Approving…' : 'Approve step', { size: 'sm', kind: 'primary', disabled: !!S.deciding, onClick: () => decide('approve'),
+          title: 'Runs this one step, records it, then lets the agent continue' }),
+        button(S.deciding === 'dismiss' ? 'Declining…' : 'Decline', { size: 'sm', disabled: !!S.deciding, onClick: () => decide('dismiss'), title: 'Nothing runs; the agent stops' })) : null,
+      S.notice && !S.suggestion ? h('div', { class: 'chat-notice' }, icon('info', 12), h('span', null, S.notice)) : null,
       S.chatError ? h('div', { class: 'inline-error' }, S.chatError) : null,
       h('div', { class: 'instruct' }, icon('sparkles', 14), input, kbd('↵'), sendButton));
   }
@@ -360,7 +448,9 @@ export async function workspaceScreen({ params, query }) {
     const json = JSON.stringify([next, auto]);
     if (!force && json === S.lastJson) return;
     S.lastJson = json; S.data = next; S.auto = auto;
-    if (!auto.running && auto.suggestion && auto.suggestion.action && !S.suggestion) S.suggestion = auto.suggestion;   // approve it with the usual button
+    const held = suggestionFrom(auto);
+    if (!held) S.suggestion = null;
+    else if (!S.suggestion || S.suggestion.id !== held.id) { S.suggestion = held; S.notice = null; }
     renderTypes(); renderRows(); renderToolbar(); renderChat(); renderTimeline(); renderBanner();
     if (S.mode === 'live') renderStage();   // the rolling-back / rewound ribbon on the live view
   }

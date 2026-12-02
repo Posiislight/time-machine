@@ -26,7 +26,7 @@ export async function branchesScreen({ params, query }) {
   const site = () => S.data.host || 'The site';
 
   function header() {
-    setTop({ title: S.data.title, status: S.data.status, mode: S.data.title.startsWith('[Demo]') ? 'Recorded demo' : null, sessionId: id, branches: S.data.branches.length });
+    setTop({ title: S.data.title, status: S.data.status, simulated: S.data.simulated, sessionId: id, branches: S.data.branches.length });
   }
 
   // ---- left -----------------------------------------------------------------------------------------------------------------------
