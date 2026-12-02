@@ -29,6 +29,8 @@ def classify(effect):
         return 'unresolved'
     if effect['kind'] in ('message', 'payment'):
         return 'irreversible'
+    if effect.get('category') == 'read' and effect['status'] == 'completed':
+        return 'read-only'   # a call classified as a read changed nothing there is to put back
     if effect.get('probe') and not effect.get('changed'):
         return 'read-only'
     if effect.get('probe') and not _keys(effect, 'state') and _keys(effect, 'append_only'):
@@ -44,13 +46,45 @@ def _keys(effect, *roles):
     return [k for k, role in sorted((effect.get('changed') or {}).items()) if role in roles]
 
 
+def _id_like(name):
+    name = str(name)
+    return name.lower() == 'id' or name.lower().endswith('_id') or name.endswith('Id') or name.endswith('ID')
+
+
+def identifiers(value, depth=0):
+    """Identifier values in a tool's arguments or response: under id-like keys, specific enough to mean one object.
+
+    Short numbers and flags (1, true, "ok") say nothing about which object a call touched, so they never link calls."""
+    out = set()
+    if depth > 3:
+        return out
+    items = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
+    for k, v in items:
+        if isinstance(v, (dict, list)):
+            out |= identifiers(v, depth + 1)
+        elif _id_like(k) and not isinstance(v, bool) and isinstance(v, (str, int)) and len(str(v)) >= 3:
+            out.add(str(v))
+    return out
+
+
+def _linked(earlier, later):
+    """later names an object that earlier created, returned or worked on (for tools no probe watches)."""
+    if earlier.get('server') and later.get('server') and earlier['server'] != later['server']:
+        return False
+    used = identifiers(later.get('args_redacted') or {})
+    return bool(used) and bool(used & (identifiers(earlier.get('response') or {}) | identifiers(earlier.get('args_redacted') or {})))
+
+
 def edges(effects):
-    live = sorted((e for e in effects if e['status'] not in ('not_completed', 'awaiting_approval', 'held')), key=lambda e: e['seq'])
+    """(earlier, later) pairs where later builds on earlier: the same state key, a declared dependency, or an identifier
+    that earlier created or touched and later uses. Reads and recovery calls never carry a dependency."""
+    live = sorted((e for e in effects if e['status'] not in ('not_completed', 'awaiting_approval', 'held')
+                   and e.get('channel') != 'recovery' and classify(e) != 'read-only'), key=lambda e: e['seq'])
     out = []
     for i, later in enumerate(live):
         state, declared = set(_keys(later, 'state')), later.get('depends_on') or []
         out += [(earlier['id'], later['id']) for earlier in live[:i]
-                if state & set(_keys(earlier, 'state')) or earlier['operation_key'] in declared]
+                if state & set(_keys(earlier, 'state')) or earlier['operation_key'] in declared or _linked(earlier, later)]
     return out
 
 
@@ -67,8 +101,9 @@ def closure(effects, target_id):
 
 
 class Undo:
-    def __init__(self, sessions, adapters, run_recipe):
+    def __init__(self, sessions, adapters, run_recipe, observed=None):
         self.sessions, self.adapters, self.run_recipe = sessions, adapters, run_recipe
+        self.observed = observed   # recent reads that a restore makes stale
 
     def _adapter(self, effect):
         adapter = self.adapters.get(effect['source'])
@@ -161,6 +196,11 @@ class Undo:
                 break
         return result
 
+    def _touch(self, e):
+        """A restore is about to write outside the Gate: observations of that server stop being reusable."""
+        if self.observed and e.get('server'):
+            self.observed.touch(e['server'], e.get('resources') or [])
+
     def _apply(self, sid, e, step):
         try:
             return step()
@@ -176,6 +216,7 @@ class Undo:
         def verify(source, tier, outcome, detail):
             result['verifications'].append(self.sessions.verify(sid, e['id'], source, tier, outcome, detail))
         if not e.get('probe'):   # legacy recipe: nothing to read, so nothing is checked
+            self._touch(e)
             self._apply(sid, e, lambda: self.run_recipe(json.loads(e['undo'])))
             self.sessions.mark_undone(sid, e['id'], LEGACY)
             verify(None, 'none', 'not_checked', [])
@@ -184,10 +225,10 @@ class Undo:
         adapter, source, tier, target = self._adapter(e), e['source'], tier_of(e), e['probe'].get('target')
         before = e.get('before') or {}
 
-        def failed(error):
+        def failed(error, reason='read_failed'):
             verify(source, tier, 'not_checked', [])
             self.sessions.record(sid, 'undo_failed', {'id': e['id'], 'error': str(error)})
-            return 'read_failed'
+            return reason
         try:
             current = adapter.read(target)
         except Exception as error:
@@ -197,14 +238,15 @@ class Undo:
             verify(source, tier, 'drift', drift)
             self.sessions.record(sid, 'undo_drift', {'id': e['id'], 'keys': [d['key'] for d in drift if not d['ok']]})
             return 'drift'
+        self._touch(e)
         if _inverse(e) == 'recipe':
             self._apply(sid, e, lambda: self.run_recipe(json.loads(e['undo'])))
         else:   # None marks a key that did not exist before
             self._apply(sid, e, lambda: adapter.restore(target, {k: before.get(k) for k in _keys(e, 'state')}, current))
         try:
             actual = adapter.read(target)
-        except Exception as error:
-            return failed(error)
+        except Exception as error:   # the restore ran; only its result is unknown
+            return failed(error, 'result_unread')
         # skip derived keys a later action outside the undo set also moved: they can't return to their old value
         contested = {k for x in others if x['seq'] > e['seq'] for k in (x.get('changed') or {})}
         detail = adapter.matches(before, actual, _keys(e, 'state') + [k for k in _keys(e, 'derived') if k not in contested])

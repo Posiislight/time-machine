@@ -3,6 +3,7 @@ import hashlib
 
 import classifier
 import inference
+import policy
 import templates
 import undo
 from native_maritime import TOO_LARGE
@@ -33,6 +34,24 @@ class Planner:
         self.patterns, self.ai = patterns, ai
         self.native, self.trusted = native or {}, tuple(trusted or ())
 
+    @staticmethod
+    def _parents(everything, side_effects=True):
+        """effect id -> the earlier effects it builds on: probe state keys, declared or identifier links, shared resources.
+        side_effects=False leaves out an action's own appended side effect (Recorder.settle splits it into a child row):
+        it belongs in the same undo so it is disclosed, but it consumed nothing, so it never holds its parent back."""
+        parents, by_id = {}, {e['id']: e for e in everything}
+        for earlier, later in undo.edges(everything):
+            if not side_effects and by_id[later]['operation_key'] == by_id[earlier]['operation_key'] + ':appended':
+                continue
+            parents.setdefault(later, set()).add(earlier)
+        live = [e for e in everything if e['status'] not in SKIP and e.get('channel') != 'recovery' and undo.classify(e) != 'read-only']
+        for later in live:
+            mine = set(later.get('resources') or [])
+            for earlier in live:
+                if earlier['seq'] < later['seq'] and mine & set(earlier.get('resources') or []):
+                    parents.setdefault(later['id'], set()).add(earlier['id'])
+        return parents
+
     def affected(self, sid, checkpoint=None, effects=None):
         everything = self.sessions.effects(sid)
         if checkpoint:
@@ -43,38 +62,66 @@ class Planner:
             raise ValueError('Choose a checkpoint or actions to undo')
         if not chosen <= {e['id'] for e in everything}:
             raise ValueError('Action not found in this session')
-        members, pairs, grown = set(chosen), undo.edges(everything), True
+        members, parents, grown = set(chosen), self._parents(everything), True
         while grown:
             grown = False
             for e in everything:
                 if e['id'] in members or e['status'] in SKIP or e.get('channel') == 'recovery':
                     continue
-                mine = set(e.get('resources') or [])
-                if any(a in members and b == e['id'] for a, b in pairs) or any(
-                        m['seq'] < e['seq'] and mine & set(m.get('resources') or []) for m in everything if m['id'] in members):
+                if parents.get(e['id'], set()) & members:
                     members.add(e['id'])
                     grown = True
         return sorted((e for e in everything if e['id'] in members), key=lambda e: -e['seq'])
 
     def plan(self, sid, checkpoint=None, effects=None):
         revision = self.sessions.revision(sid)   # read first: a later event must not make older data look current
-        steps, kept, cancel, reasons = [], [], [], []
-        for e in self.affected(sid, checkpoint, effects):
+        steps, kept, cancel, reasons, skipped = [], [], [], [], []
+        affected = self.affected(sid, checkpoint, effects)
+        members = {e['id'] for e in affected}
+        parents = {k: sorted(v & members) for k, v in self._parents(self.sessions.effects(sid), side_effects=False).items()}
+        for e in affected:
             if e['status'] in SKIP or e.get('channel') == 'recovery':
                 continue
             if e['status'] == 'held':
                 cancel.append(e['id'])
             elif e['status'] in ('pending', 'unknown'):
                 reasons.append(f"{e['detail']}: outcome uncertain. Reconcile it first.")
+            elif undo.classify(e) == 'read-only':   # changed nothing: there is nothing to reverse and nothing to block
+                skipped.append({'effect': e['id'], 'detail': e['detail'], 'reason': 'Read-only: nothing to undo'})
             elif self._kept(e):
-                kept.append({'effect': e['id'], 'detail': e['detail'], 'state': IRREVERSIBLE})
+                kept.append({'effect': e['id'], 'detail': e['detail'], 'state': IRREVERSIBLE, 'depends_on': parents.get(e['id'], [])})
             else:
-                steps.append(self._step(e, len(steps)))
+                steps.append({**self._step(e, len(steps)), 'depends_on': parents.get(e['id'], []), 'held_back_by': None})
+        self._hold_back(steps, kept)
         plan = {'session': sid, 'checkpoint': checkpoint, 'effects': sorted(effects or []), 'steps': steps, 'kept': kept,
-                'cancel': cancel, 'blocked': bool(reasons), 'reasons': reasons,
+                'skipped': skipped, 'cancel': cancel, 'blocked': bool(reasons), 'reasons': reasons,
                 'revision': revision}
         plan['receipt'] = hashlib.sha256(encoded(plan).encode()).hexdigest()
         return plan
+
+    @staticmethod
+    def _hold_back(steps, kept):
+        """A step whose later dependent stays in effect (kept as irreversible, or with no way to reverse it) is left in
+        place too: undoing what that dependent built on or consumed would leave the world inconsistent. Independent
+        steps are unaffected."""
+        detail = {k['effect']: k['detail'] for k in kept}
+        detail.update({s['effect']: s['detail'] for s in steps})
+        parents = {k['effect']: set(k.get('depends_on') or []) for k in kept}
+        parents.update({s['effect']: set(s.get('depends_on') or []) for s in steps})
+        stays = [k['effect'] for k in kept] + [s['effect'] for s in steps if s['source'] == 'unsupported']
+        because = {}
+        while stays:
+            child = stays.pop()
+            for parent in parents.get(child, ()):
+                if parent not in because:
+                    because[parent] = because.get(child, child)
+                    stays.append(parent)
+        for i, s in enumerate(steps):
+            if s['effect'] in because and s['source'] != 'unsupported':
+                by = because[s['effect']]
+                steps[i] = {**s, 'source': 'held_back', 'needs_approval': False, 'best_outcome': UNSUPPORTED, 'call': None,
+                            'check': None, 'held_back_by': by,
+                            'note': f"Left in place: {detail.get(by, 'a later action')} depends on it and stays in effect"}
 
     def _kept(self, e):
         if e.get('category') in KEPT_CATEGORIES or e['kind'] in ('message', 'payment'):
@@ -138,6 +185,9 @@ class Planner:
             return unsupported(f'{source} recovery rejected: {error}')
         if any(v == TOO_LARGE for v in _leaves([call['args'], rendered_check and rendered_check['args']])):
             return unsupported('The earlier content was too large to keep')
+        refused = self._consequential(e, found, call, tools)
+        if refused:
+            return unsupported(f'{source} recovery rejected: {refused}')
         trusted = source == 'pattern' and not dropped and self.patterns.trusted(found, e.get('server_version'))
         blind = not e.get('before') and not rendered_check   # nothing to detect a conflict with
         note = '; '.join(n for n in (found.get('rationale'), dropped) if n) or None
@@ -146,4 +196,18 @@ class Planner:
                 'pattern_id': found.get('id') if source == 'pattern' else None, 'note': note,
                 # a check alone cannot detect a conflict: unattended only with a recorded before-state
                 'needs_approval': not trusted or blind or not e.get('before'), 'best_outcome': CONFIRMED if rendered_check else REPORTED,
-                'preconditions': [] if trusted else [f'Approve this step: it was {WHY[source]}']}
+                'preconditions': ([] if trusted else [f'Approve this step: it was {WHY[source]}'])
+                + ([f"Reads {rendered_check['tool']} first and stops if it no longer shows what the action left"] if rendered_check
+                   else ['Current state not read before this step'])}
+
+    def _consequential(self, e, found, call, tools):
+        """Why a proposed reversal must not run (it would repeat the original or reach the outside world), or None."""
+        category = classifier.classify(call['server'], call['tool'], call['args'], tools.get(call['tool']), self.native,
+                                       None, self.trusted)['category']
+        if category in policy.RECOVERY_REFUSED:
+            return f"{call['tool']} would itself send, publish or move money"
+        if call['tool'] == e.get('tool'):
+            restores = any(isinstance(v, str) and v.startswith('{{before.') for v in _leaves(found['args']))
+            if not restores or call['args'] == (e.get('args_redacted') or {}):
+                return f"calling {call['tool']} again would repeat the original action rather than reverse it"
+        return None

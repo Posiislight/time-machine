@@ -4,6 +4,7 @@ import math
 DEFAULTS = {'hold_seconds': 20, 'max_sends': 20, 'max_deletes': 50, 'spend_cap': None}
 DUPLICATE_SENSITIVE = ('send', 'financial', 'publish', 'unknown')
 HAPPENED = ('completed', 'pending', 'unknown', 'held')
+RECOVERY_REFUSED = ('send', 'financial', 'publish')
 
 
 def _number(value):
@@ -26,8 +27,12 @@ def decide(action, effects, settings=None, approved=False):
     category = action['category']
     if category == 'read':
         return {'decision': 'allow', 'flag': False}
-    if action.get('channel') == 'recovery' and category in ('send', 'financial'):
-        return {'decision': 'refuse', 'reason': 'A recovery step may not send a message or move money'}
+    if action.get('channel') == 'recovery':
+        if category in RECOVERY_REFUSED:
+            return {'decision': 'refuse', 'reason': 'A recovery step may not send a message, publish or move money'}
+        if any(e.get('args_hash') == action['args_hash'] and e['status'] in HAPPENED for e in effects):
+            # approval never covers this: a "reversal" identical to a call that already ran is that call again
+            return {'decision': 'refuse', 'reason': 'A recovery step may not repeat an action that already happened'}
     reasons = []
     resources = set(action.get('resources') or [])
     if resources and any(e['status'] in ('pending', 'unknown') and resources & set(e.get('resources') or [])
