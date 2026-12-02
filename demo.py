@@ -1,4 +1,7 @@
-"""Recorded demo scenarios. Recovery plane: replays saved runs into ordinary sessions; no network, no Maritime."""
+"""Scripted demo scenarios. Recovery plane: plays hand-written fixtures into ordinary sessions; no network, no Maritime.
+
+These are not recordings of a real agent. Every check they store is simulated, so it is stored with tier 'simulated' and
+evidence that says so, and the dashboard never presents it as a read from a real service."""
 import hashlib
 import json
 import time
@@ -11,6 +14,31 @@ from sessions import encoded
 
 FILE = Path(__file__).resolve().parent / 'demo' / 'scenarios.json'
 SUMMARY = ('id', 'title', 'subtitle', 'steps', 'reversibility', 'minutes', 'timeline')
+TIER = 'simulated'
+
+
+def simulated_evidence(source, detail):
+    ok = sum(1 for d in detail if d['ok'])
+    name = probes.SOURCE_LABEL.get(source, source) if source else 'the app'
+    return f'Simulated: {ok} of {len(detail)} values match the script ({name} was not contacted)'
+
+
+def honest_text(text):
+    """Evidence wording written by older builds ('Confirmed by …', 'Shown on the page …') rewritten for a simulated session."""
+    text = str(text or '')
+    if not text or text.startswith('Simulated'):
+        return text or 'Simulated from the script'
+    for prefix in ('Confirmed by ', 'Shown on the page'):
+        if text.startswith(prefix):
+            head, _, rest = text.partition(':')
+            name = head[len('Confirmed by '):] if prefix == 'Confirmed by ' else 'the page'
+            return f'Simulated:{rest} ({name} was not contacted)'
+    return 'Simulated: ' + text
+
+
+def honest(record):
+    """A verification row from a simulated session, labelled as simulated whatever tier an older build stored."""
+    return {**record, 'tier': TIER, 'simulated': True}
 
 
 def load():
@@ -25,7 +53,7 @@ def play(sessions, branches, scenario_id, compensations=None):
     scenario = next((s for s in load() if s['id'] == scenario_id), None)
     if not scenario:
         raise ValueError('Demo scenario not found')
-    sid = sessions.create('[Demo] ' + scenario['title'], {'agent': {'recovery': 'logical', 'state': {'demo': True}}})
+    sid = sessions.create('[Simulated] ' + scenario['title'], {'agent': {'recovery': 'logical', 'state': {'demo': True}}})
     marks = scenario['checkpoints']
 
     def checkpoints_after(count):
@@ -47,7 +75,7 @@ def play(sessions, branches, scenario_id, compensations=None):
                               inverse=e.get('inverse'), meta=meta)
         sessions.observe(sid, eid, e.get('after') or {}, e.get('changed') or {}, e.get('inverse'))
         if e.get('verify'):
-            sessions.verify(sid, eid, source, probes.SOURCE_TIER.get(source, 'none'), 'match', e['verify'])
+            sessions.verify(sid, eid, source, TIER, 'match', e['verify'])
         ids.append(eid)
     checkpoints_after(len(scenario['effects']))
     marked = branches.checkpoints(sid)
@@ -68,8 +96,8 @@ def is_demo(document):
 class Recovery:
     """Plans and runs recoveries for recorded demo sessions with the same shapes as Planner.plan and Executor.run.
 
-    Nothing leaves the process: every reversal is simulated from the recorded before-state. An effect recorded with a
-    `simulate` entry fails the way the recording says it did, so the partial-recovery screens can be shown.
+    Nothing leaves the process: every reversal is simulated from the scripted before-state. An effect scripted with a
+    `simulate` entry fails the way the script says, so the partial-recovery screens can be shown.
     """
 
     def __init__(self, sessions, planner, control=None, continuation=None, delay=1.0):
@@ -118,7 +146,7 @@ class Recovery:
         if plan['blocked']:
             raise ValueError('Recovery blocked. ' + ' '.join(plan['reasons']))
         results, interrupted = [], None
-        self.sessions.record(sid, 'recovery_started', {'total': len(plan['steps']), 'demo': True})
+        self.sessions.record(sid, 'recovery_started', {'total': len(plan['steps']), 'checkpoint': checkpoint, 'demo': True})
         for step in plan['steps']:
             if self.control and self.control.get(sid)['abort']:
                 interrupted = 'aborted'
@@ -154,17 +182,17 @@ class Recovery:
         effect = next(e for e in self.sessions.effects(sid) if e['id'] == step['effect'])
         before, after = effect.get('before') or {}, effect.get('after') or {}
         keys = [k for k in sorted(effect.get('changed') or {}) if k in before]   # only values the recording knew before the action
-        tier = probes.SOURCE_TIER.get(effect.get('source'), 'none')
+        tier = TIER
         failure = (effect.get('response') or {}).get('simulate')
         if failure:
             detail = [{'key': k, 'expected': before.get(k), 'actual': after.get(k), 'ok': False} for k in keys]
             self.sessions.verify(sid, effect['id'], effect.get('source'), tier, 'mismatch', detail)
             self.sessions.annotate(sid, effect['id'], outcome=outcomes.FAILED)
-            return outcomes.FAILED, failure.get('note') or 'The app refused the reversal'
+            return outcomes.FAILED, 'Simulated failure: ' + (failure.get('note') or 'the script makes the app refuse the reversal')
         detail = [{'key': k, 'expected': before.get(k), 'actual': before.get(k), 'ok': True} for k in keys]
         self.sessions.verify(sid, effect['id'], effect.get('source'), tier, 'match', detail)
         state = outcomes.CONFIRMED if undo.classify(effect) == 'reversible' else outcomes.REPORTED
         self.sessions.annotate(sid, effect['id'], outcome=state)
-        evidence = probes.evidence(effect.get('source'), detail)
+        evidence = simulated_evidence(effect.get('source'), detail)
         self.sessions.mark_undone(sid, effect['id'], evidence)
         return state, evidence

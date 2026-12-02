@@ -259,7 +259,7 @@ class OutcomeTests(Base):
         self.go(sid2, [e2])
         out2 = self.ui.session(sid2)['outcome']
         self.assertEqual(out2['tone'], 'warn')
-        self.assertTrue(out2['text'].startswith('Not undone'))
+        self.assertTrue(out2['text'].startswith('Still in effect'))
         self.assertIn('Paper quantity', out2['text'])
 
 

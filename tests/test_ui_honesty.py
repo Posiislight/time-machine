@@ -1,0 +1,119 @@
+"""The dashboard never presents more than the backend verified: simulated sessions, banner text, titles, statuses."""
+import unittest
+
+import demo
+import outcomes
+import uiapi
+from test_ui_recovery import Base
+
+
+class SimulatedSessionTests(Base):
+    def test_scripted_checks_are_stored_and_shown_as_simulated(self):
+        sid = self.play('shopping')
+        state = self.sessions.state(sid)
+        self.assertTrue(state['verifications'])
+        self.assertEqual({v['tier'] for v in state['verifications']}, {demo.TIER})
+        session = self.ui.session(sid)
+        self.assertTrue(session['simulated'])
+        self.assertEqual(session['status'], 'simulated')   # never 'running': no agent runs in a script
+        row = next(r for r in self.ui.sessions()['sessions'] if r['id'] == sid)
+        self.assertEqual((row['simulated'], row['kind'], row['status']), (True, 'simulated', 'simulated'))
+        action = self.ui.action(sid, state['effects'][6]['id'])
+        self.assertTrue(action['simulated'])
+        self.assertTrue(all(v['tier'] == demo.TIER for v in action['evidence']))
+
+    def test_the_shopping_cards_rewind_to_C2_succeeds_and_is_labelled_simulated(self):
+        sid = self.play('shopping')
+        out = self.run_recovery(sid, checkpoint=self.checkpoint(sid, 2))
+        report = out['report']
+        self.assertIn(report['state'], outcomes.RESTORED)   # the removed chair is conditional, so 'Reported successful'
+        self.assertEqual(report['failed'], [])
+        self.assertTrue(report['simulated'])
+        self.assertEqual({r['source'] for r in report['rows']}, {'SIM'})
+        self.assertTrue(report['headline'].startswith('Simulated restore of C2'), report['headline'])
+        for ev in report['evidence']:
+            self.assertTrue(ev['text'].startswith('Simulated'), ev['text'])
+            self.assertNotIn('Confirmed by', ev['text'])
+        statuses = {e['detail']: e['status'] for e in self.sessions.effects(sid)}
+        self.assertEqual(statuses['Change paper quantity 10 → 100'], 'undone')   # the actual mistake is undone
+        text = report['outcome']['text']
+        self.assertNotIn('checked in the store', text)
+        self.assertIn('(simulated)', text)
+
+    def test_older_confirmed_by_wording_is_rewritten_for_simulated_sessions(self):
+        self.assertEqual(demo.honest_text('Confirmed by Google Sheets: 2 of 2 values match'),
+                         'Simulated: 2 of 2 values match (Google Sheets was not contacted)')
+        self.assertTrue(demo.honest_text('Reversed').startswith('Simulated'))
+
+
+class OutcomeBannerTests(Base):
+    def test_each_field_appears_once_with_its_final_value_and_no_blanks(self):
+        sid = self.play('shopping')
+        out = self.run_recovery(sid, checkpoint=self.checkpoint(sid, 2))
+        text = out['report']['outcome']['text']
+        self.assertNotIn('back to —', text)
+        self.assertEqual(text.count('Cart total'), 1, text)
+        self.assertIn('Paper qty is back to 10', text)
+
+
+class StatusTests(Base):
+    def live(self):
+        sid = self.sessions.create('Live', {})
+        self.sessions.record(sid, 'session_autorun_started', {})
+        return sid
+
+    def status(self, sid):
+        return next(r for r in self.ui.sessions()['sessions'] if r['id'] == sid)['status']
+
+    def test_ended_auto_runs_say_how_they_ended(self):
+        for state, label in (('completed', 'finished'), ('incomplete', 'incomplete'), ('stopped', 'stopped'), ('failed', 'failed'), ('interrupted', 'interrupted')):
+            sid = self.live()
+            self.sessions.record(sid, 'session_autorun_ended', {'state': state, 'reason': 'x'})
+            self.assertEqual(self.status(sid), label)
+
+    def test_an_auto_run_that_never_ended_and_is_not_running_is_interrupted(self):
+        class Idle:
+            def status(self, sid):
+                return {'running': False, 'steps': 0, 'done': False, 'reason': None}
+        self.ui._auto = Idle()
+        self.assertEqual(self.status(self.live()), 'interrupted')
+
+    def test_a_held_suggestion_reads_needs_approval(self):
+        class Held:
+            def status(self, sid):
+                return {'running': False, 'state': 'awaiting_approval', 'suggestion': {'id': 's1', 'action': {'action': 'left_click'}}}
+        self.ui._auto = Held()
+        self.assertEqual(self.status(self.live()), 'awaiting approval')
+
+
+class TitleTests(unittest.TestCase):
+    def effect(self, detail, **extra):
+        return {'detail': detail, 'status': 'completed', 'kind': 'external', **extra}
+
+    def test_agent_reasoning_is_not_used_as_a_title(self):
+        reasoning = ("The dropdown now shows 'Warehouse B', but the summary still reads Head office. "
+                     "I'll click 'Set address' to apply the change. No payment will be made.")
+        title = uiapi.effect_title(self.effect(reasoning))
+        self.assertEqual(title, 'Click “Set address”')   # the agent's stated intent, not a claim that it happened
+
+    def test_unclear_reasoning_is_clipped_and_marked(self):
+        title = uiapi.effect_title(self.effect('Hmm, the page looks different from what I expected after the previous attempt, so maybe wait.'))
+        self.assertTrue(title.startswith('Agent step: '))
+        self.assertLessEqual(len(title), 70)
+
+    def test_recorded_actions_are_titled_from_the_action(self):
+        title = uiapi.effect_title(self.effect('I will press enter now', args_redacted={'action': 'key', 'text': 'Return'}))
+        self.assertEqual(title, 'Pressed “Return”')
+
+    def test_short_tool_titles_are_kept(self):
+        self.assertEqual(uiapi.effect_title(self.effect('write_file report.txt', tool='write_file')), 'write_file report.txt')
+
+    def test_only_read_only_completed_unflagged_steps_are_insignificant(self):
+        self.assertFalse(uiapi.significant({'status': 'completed', 'response': {}}, 'read-only'))
+        self.assertTrue(uiapi.significant({'status': 'completed', 'response': {'flag': 'x'}}, 'read-only'))
+        self.assertTrue(uiapi.significant({'status': 'not_completed'}, 'read-only'))
+        self.assertTrue(uiapi.significant({'status': 'completed'}, 'reversible'))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -23,7 +23,10 @@ log = logging.getLogger(__name__)
 REVIEW_STATES = ('Partially restored', 'Failed', 'Conflict detected', 'Uncertain')
 RESTORED = ('Confirmed restored', 'Reported successful')
 AUDIT_KINDS = ('session_', 'recovery_', 'compensation_', 'discrepancy_', 'irreversible_', 'branch_', 'rewound', 'undone', 'continuation', 'page_refresh', 'forward_', 'redone')
-TIER_LABEL = {'service': 'API', 'page': 'DOM', 'manual': 'Manual', 'none': '—'}
+TIER_LABEL = {'service': 'API', 'page': 'DOM', 'manual': 'Manual', 'simulated': 'SIM', 'none': '—'}
+AUTORUN_ENDED = {'completed': 'finished', 'finished': 'finished', 'incomplete': 'incomplete', 'stopped': 'stopped', 'failed': 'failed',
+                 'interrupted': 'interrupted'}
+QUIET_AFTER = 600   # seconds without any event before a session that is not driven by auto-run counts as idle
 
 
 def _words(text):
@@ -90,9 +93,51 @@ def state_changes(effect):
     return [(humanize(k), before.get(k), after.get(k)) for k in sorted(changed) if changed[k] == 'state' and str(before.get(k)) != str(after.get(k))]
 
 
+ACTION_VERBS = {'left_click': 'Clicked', 'double_click': 'Double-clicked', 'right_click': 'Right-clicked', 'type': 'Typed', 'key': 'Pressed',
+                'scroll': 'Scrolled', 'screenshot': 'Took a screenshot', 'mouse_move': 'Moved the pointer', 'navigate': 'Opened', 'wait': 'Waited'}
+_SAYS = re.compile(r"\b(?:i(?:'ll| will| am going to| need to| should)|let me|now i(?:'ll| will)|next,? i(?:'ll| will)?)\s+"
+                   r"(click(?:ed)?|tap|press|type|enter|select|choose|scroll|open|navigate to|go to|change|set|update|apply|remove|add)\b([^.!?\n]*)", re.I)
+# The agent's sentence says what it meant to do, not what happened: titles taken from it stay in the imperative.
+_PAST = {'click': 'Click', 'clicked': 'Click', 'tap': 'Tap', 'press': 'Press', 'type': 'Type', 'enter': 'Enter', 'select': 'Select',
+         'choose': 'Choose', 'scroll': 'Scroll', 'open': 'Open', 'navigate to': 'Go to', 'go to': 'Go to', 'change': 'Change', 'set': 'Set',
+         'update': 'Update', 'apply': 'Apply', 'remove': 'Remove', 'add': 'Add'}
+
+
+def _clip(text, n=64):
+    text = ' '.join(str(text).split())
+    return text if len(text) <= n else text[:n - 1].rstrip(' ,;:') + '…'
+
+
+def _is_reasoning(effect):
+    """Live agent steps store the model's own explanation as their description: long, first-person, not a title."""
+    if effect.get('tool') or effect.get('channel') == 'demo':
+        return False
+    text = str(effect.get('detail') or '')
+    return len(text) > 70 or bool(re.search(r"\b(I|I'll|I'm|I will|let me|we)\b", text))
+
+
+def action_phrase(effect):
+    """'Clicked “Set address”' from the action itself when it was recorded, else from the agent's own sentence. None if unclear."""
+    args = effect.get('args_redacted') or {}
+    kind = args.get('action') or str(effect.get('tool') or '').rsplit('.', 1)[-1]
+    if kind in ACTION_VERBS:
+        target = args.get('text') if kind in ('type', 'key') else args.get('label') or args.get('url')
+        return ACTION_VERBS[kind] + (f' “{_clip(target, 40)}”' if target else '')
+    found = _SAYS.search(str(effect.get('detail') or ''))
+    if not found:
+        return None
+    verb, rest = found.group(1).lower(), found.group(2)
+    quoted = re.search(r"[\"'“‘]([^\"'”’]{1,48})[\"'”’]", rest)
+    obj = f'“{quoted.group(1)}”' if quoted else _clip(re.split(r'\b(?:to|so|because|which|and then)\b', rest)[0].strip(' ,:'), 44)
+    return (_PAST.get(verb, verb.capitalize()) + (' ' + obj if obj else '')).strip()
+
+
 def effect_title(effect):
     """Short title from what the step actually did; the agent's own text (written before the action) stays secondary."""
-    if effect.get('tool') or (effect.get('source') or (effect.get('probe') or {}).get('source')) != 'store' or effect['status'] not in ('completed', 'undone'):   # recorded demos and MCP tools describe themselves
+    probed = (effect.get('source') or (effect.get('probe') or {}).get('source')) == 'store'
+    if not probed or effect.get('tool') or effect['status'] not in ('completed', 'undone'):   # recorded demos and MCP tools describe themselves
+        if _is_reasoning(effect):
+            return action_phrase(effect) or 'Agent step: ' + _clip(effect['detail'], 56)
         return effect['detail']
     moves = []
     for name, was, now in state_changes(effect):
@@ -100,6 +145,11 @@ def effect_title(effect):
     if not moves:
         return NO_CHANGE_TITLE
     return moves[0] if len(moves) == 1 else '; '.join(moves[:2]) + (f' and {len(moves) - 2} more' if len(moves) > 2 else '')
+
+
+def significant(effect, kind):
+    """Worth a row of its own in a live history: it changed something, failed, waits, is flagged, or was undone."""
+    return not (kind == 'read-only' and effect['status'] == 'completed' and not (effect.get('response') or {}).get('flag'))
 
 
 def _seconds(started, ended=None):
@@ -149,18 +199,51 @@ class UiApi:
         return self._live or Live()
 
     # -- derived state -----------------------------------------------------------------
-    def _status(self, sid, events):
+    def _status(self, sid, events, demo_session=None):
+        """What the session is doing now. Never 'running' unless something is actually running:
+        scripted sessions are 'simulated'; an auto-run that ended says how; a quiet session is 'idle'."""
         control = self.rt['control'].get(sid)
         if control['state'] == 'paused':
             return 'paused'
-        if control['state'] == 'stopped':
-            return 'idle'
-        if self._recovering(events):
+        if self._recovering(events) or self._recovering(events, 'forward'):
             return 'recovering'
         runs = [e for e in events if e['kind'] == 'recovery_run']
-        if runs and _detail(runs[-1]).get('state') in REVIEW_STATES:
+        if runs and _detail(runs[-1]).get('state') in REVIEW_STATES and not any(e['kind'] == 'discrepancy_accepted' and e['seq'] > runs[-1]['seq'] for e in events):
             return 'awaiting review'
-        return 'running'
+        if control['state'] == 'stopped':
+            return 'stopped'
+        if demo_session if demo_session is not None else self._is_demo(sid):
+            return 'simulated'
+        auto = self._autorun_state(sid, events)
+        if auto:
+            return auto
+        last = events[-1]['created'] if events else None
+        return 'running' if last and _seconds(last) < QUIET_AFTER else 'idle'
+
+    def _autorun_state(self, sid, events):
+        """'running', 'awaiting approval' or how the last auto-run ended; None for sessions auto-run never drove."""
+        started = max((e['seq'] for e in events if e['kind'] == 'session_autorun_started'), default=0)
+        if not started:
+            return None
+        ended = [e for e in events if e['kind'] == 'session_autorun_ended' and e['seq'] > started]
+        if ended:
+            return AUTORUN_ENDED.get(_detail(ended[-1]).get('state'), 'finished')
+        try:
+            status = self.auto.status(sid) or {}
+        except Exception:
+            status = {}
+        state = status.get('state')
+        if state == 'awaiting_approval' or (not status.get('running') and (status.get('suggestion') or {}).get('action')):
+            return 'awaiting approval'
+        if state in AUTORUN_ENDED:
+            return AUTORUN_ENDED[state]
+        if status.get('running') or state == 'running':
+            return 'running'
+        if status.get('done'):
+            return 'finished'
+        if status.get('reason'):
+            return 'stopped'
+        return 'interrupted'   # started, never ended, and nothing is running now: the server restarted mid-run
 
     @staticmethod
     def _recovering(events, kind='recovery'):
@@ -173,7 +256,9 @@ class UiApi:
         state = self.rt['sessions'].state(sid)
         events, effects = state['events'], state['effects']
         runs = [e for e in events if e['kind'] == 'recovery_run']
-        return {'id': sid, 'title': state['document']['title'], 'status': self._status(sid, events),
+        simulated = demo.is_demo(state['document'])
+        return {'id': sid, 'title': state['document']['title'], 'status': self._status(sid, events, simulated), 'simulated': simulated,
+                'kind': 'simulated' if simulated else 'live' if any(e['kind'] == 'session_autorun_started' for e in events) else 'agent',
                 'website': _host(effects), 'actions': len(effects), 'checkpoints': len(state['checkpoints']),
                 'recovery': _detail(runs[-1]).get('state', 'Not needed') if runs else 'Not needed',
                 'last_activity': events[-1]['created'] if events else None, 'archived': False}
@@ -181,14 +266,14 @@ class UiApi:
     def sessions(self, filter=None, query=''):
         rows = [self._summary(s['id']) for s in self.rt['sessions'].list()]
         live = [r for r in rows if not r['archived']]
-        counts = {'all': len(live), 'running': len([r for r in live if r['status'] == 'running']),
+        counts = {'all': len(live), 'running': len([r for r in live if r['status'] in ('running', 'awaiting approval', 'recovering')]),
                   'attention': len([r for r in live if self._attention(r)]),
                   'archived': len(rows) - len(live)}
         hosts = {}
         for r in live:
             if r['website']:
                 hosts[r['website']] = hosts.get(r['website'], 0) + 1
-        keep = {'running': lambda r: r['status'] == 'running', 'attention': self._attention,
+        keep = {'running': lambda r: r['status'] in ('running', 'awaiting approval', 'recovering'), 'attention': self._attention,
                 'archived': lambda r: r['archived'], 'recovered': lambda r: r['recovery'] in RESTORED}.get(filter)
         shown = [r for r in (rows if filter == 'archived' else live) if keep is None or keep(r)]
         needle = (query or '').strip().lower()
@@ -199,7 +284,7 @@ class UiApi:
 
     @staticmethod
     def _attention(row):
-        return row['status'] in ('awaiting review', 'paused')
+        return row['status'] in ('awaiting review', 'paused', 'awaiting approval', 'interrupted', 'failed')
 
     # -- one session ---------------------------------------------------------------------
     def _computer(self, sid):
@@ -214,11 +299,14 @@ class UiApi:
         tag = {m['position']: f"C{m['ordinal']}" for m in reversed(marks)}
         effects = [{'id': e['id'], 'seq': e['seq'], 'tool': e.get('tool') or e['kind'], 'description': e['detail'], 'title': effect_title(e),
                     'reversibility': undo_rules.classify(e), 'status': e['status'], 'checkpoint': tag.get(i + 1),
+                    'significant': significant(e, undo_rules.classify(e)),
                     'time': (e.get('response') or {}).get('demo_time') or '',
                     'flagged': e['status'] in ('not_completed', 'unknown', 'awaiting_approval')
                     or undo_rules.classify(e) == 'irreversible' or bool((e.get('response') or {}).get('flag'))}
                    for i, e in enumerate(state['effects'])]
-        return {'id': sid, 'title': state['document']['title'], 'status': self._status(sid, state['events']), 'host': _host(state['effects']),
+        simulated = demo.is_demo(state['document'])
+        return {'id': sid, 'title': state['document']['title'], 'status': self._status(sid, state['events'], simulated), 'host': _host(state['effects']),
+                'simulated': simulated, 'computer': bool(self._computer(sid)),
                 'control': self.rt['control'].get(sid), 'effects': effects, 'checkpoints': marks,
                 'dependencies': [list(p) for p in undo_rules.edges(state['effects'])],
                 'branches': self.rt['branches'].list(sid), 'chat': self.rt['chat'].list(sid), 'outcome': self._outcome(state),
@@ -240,10 +328,12 @@ class UiApi:
         order = order_fields(sorted(keys), effect['detail'])
         kind = undo_rules.classify(effect)
         return {'what': effect['detail'], 'title': effect_title(effect), 'reasoning': effect['detail'], 'narrative': _narrative(effect, order), 'order': order,
+                'simulated': demo.is_demo(state['document']),
                 'before': effect.get('before'), 'after': effect.get('after'),
                 'reversibility': kind, 'inverse': effect.get('inverse'), 'dependencies': deps,
                 'flag': (effect.get('response') or {}).get('flag'),
-                'evidence': [v for v in state['verifications'] if v['effect'] == eid],
+                'evidence': [demo.honest(v) for v in state['verifications'] if v['effect'] == eid] if demo.is_demo(state['document'])
+                else [v for v in state['verifications'] if v['effect'] == eid],
                 'compensations': self.rt['compensations'].for_effect(sid, eid),
                 'irreversible': self._irreversible(effect, state['events']) if kind == 'irreversible' else None, 'raw': effect}
 
@@ -251,7 +341,7 @@ class UiApi:
     def _position(state, marks):
         """Where the world is now: the last action still in effect (undone and failed ones are not), or the checkpoint a rewind went back to."""
         effects = state['effects']
-        last = max((i for i, e in enumerate(effects) if e['status'] not in ('undone', 'not_completed')), default=-1)
+        last = max((i for i, e in enumerate(effects) if e['status'] not in ('undone', 'not_completed', 'awaiting_approval', 'held')), default=-1)   # a step that never ran is not in effect
         rewound, mark_id = state.get('parent'), None
         if rewound:
             at = Branches._positions(state['events']).get(rewound)
@@ -318,7 +408,11 @@ class UiApi:
 
     @staticmethod
     def _outcome(state):
-        """Plain-language result of the latest recovery run, for the banner (None before any run)."""
+        """Plain-language result of the latest recovery run, for the banner (None before any run).
+
+        One entry per field with the value it went back to (the before-state of the oldest undone step that touched it),
+        never intermediate values or blanks; steps not undone are named once by their title. 'superseded' is true when
+        the agent acted again after the run, so the banner no longer describes the world."""
         events = state['events']
         runs = [e for e in events if e['kind'] == 'recovery_run']
         if not runs:
@@ -335,27 +429,34 @@ class UiApi:
         undone, left = [], []
         for d in final.values():
             eff = by_id.get(d.get('effect'))
-            if not eff:
-                continue
-            moves = [f'{name} is back to {_show(was)}' for name, was, _ in state_changes(eff)]
-            (undone if d['state'] in RESTORED else left).append((eff, moves or [effect_title(eff)]))
-        left += [(by_id[x.split(':')[0]], [effect_title(by_id[x.split(':')[0]])]) for x in _detail(run).get('remaining', []) if x.split(':')[0] in by_id]
+            if eff:
+                (undone if d['state'] in RESTORED else left).append((eff, d['state']))
+        left += [(by_id[x.split(':')[0]], 'not reached') for x in _detail(run).get('remaining', []) if x.split(':')[0] in by_id]
         began_at = next((e['created'] for e in events if e['seq'] == began), '')
-        checks = []
-        for eff, _ in undone:
-            mine = [v for v in state['verifications'] if v['effect'] == eff['id'] and v['created'] >= began_at]
-            checks.append(mine[-1] if mine else None)
-        in_store = bool(checks) and all(v and v['result'] == 'match' and v['source'] == 'store' for v in checks)
-        said = lambda items: '; '.join(dict.fromkeys(m for _, moves in items for m in moves))
+        checks = [([v for v in state['verifications'] if v['effect'] == eff['id'] and v['created'] >= began_at] or [None])[-1] for eff, _ in undone]
+        simulated = demo.is_demo(state['document']) or any(v and v.get('tier') == 'simulated' for v in checks)
+        in_store = bool(checks) and not simulated and all(v and v['result'] == 'match' and v['source'] == 'store' for v in checks)
+        fields = {}
+        for eff, _ in sorted(undone, key=lambda p: p[0]['seq']):   # oldest first: its before-state is what the field returned to
+            for name, was, _now in state_changes(eff):
+                if was is not None:
+                    fields.setdefault(name, was)
+        back = [f'{name} is back to {value}' for name, value in fields.items()]
+        quiet = [effect_title(eff) for eff, _ in undone if not state_changes(eff)]
+        undone_text = '; '.join(dict.fromkeys(back + quiet))
+        reasons = {'not reached': 'not reached', 'Conflict detected': 'changed since', 'Uncertain': 'could not be checked',
+                   'Unsupported': 'no way to undo it', 'Irreversible': 'cannot be undone'}
+        left_text = '; '.join(dict.fromkeys(f'{effect_title(eff)} ({reasons.get(s, s.lower())})' for eff, s in left))
         if undone and not left:
-            text = 'Undone: ' + said(undone) + (' (checked in the store)' if in_store else '')
+            text = 'Undone: ' + undone_text + (' (simulated)' if simulated else ' (checked in the store)' if in_store else '')
         elif left:
-            text = 'Not undone: ' + said(left) + ('. Undone: ' + said(undone) if undone else '')
+            text = 'Still in effect: ' + left_text + ('. Undone: ' + undone_text if undone else '') + (' (simulated)' if simulated else '')
         else:
             text = 'Nothing was undone'
         after = [e for e in events if e['seq'] > run['seq']]
         refreshed = True if any(e['kind'] == 'page_refreshed' for e in after) else False if any(e['kind'] == 'page_refresh_failed' for e in after) else None
-        return {'run': f"rcv_{run['seq']:04x}", 'tone': 'ok' if undone and not left else 'warn', 'text': text, 'finished': run['created'], 'refreshed': refreshed}
+        return {'run': f"rcv_{run['seq']:04x}", 'tone': 'ok' if undone and not left else 'warn', 'text': text, 'finished': run['created'],
+                'refreshed': refreshed, 'simulated': simulated, 'superseded': any(e['kind'] == 'external_action' for e in after)}
 
     @staticmethod
     def _irreversible(effect, events):
@@ -471,6 +572,8 @@ class UiApi:
             eff = s.get('effect') or (info.get(sid_step) or {}).get('effect')
             seq, detail = numbers.get(eff, (None, (info.get(sid_step) or {}).get('detail', '')))
             rows.append({**s, 'seq': seq, 'detail': detail, 'title': effect_title(by_eff[eff]) if eff in by_eff else detail, 'how': (info.get(sid_step) or {}).get('how', '')})
+        if finished is not None or interrupted:   # the run is over: steps it never reached did not run, they are not waiting
+            rows = [{**r, 'state': 'not run'} if r['state'] in ('queued', 'running') else r for r in rows]
         started = events[start]['created']
         args = (job or {}).get('args') or {}
         mark = next((m for m in self.rt['branches'].checkpoints(sid) if m['id'] == args.get('checkpoint')), None)
@@ -482,7 +585,8 @@ class UiApi:
                 'done': len([r for r in rows if r['state'] in RESTORED]),
                 'running': len([r for r in rows if r['state'] == 'running']),
                 'queued': len([r for r in rows if r['state'] == 'queued']),
-                'failed': len([r for r in rows if r['state'] not in ('running', 'queued') and r['state'] not in RESTORED]),
+                'failed': len([r for r in rows if r['state'] not in ('running', 'queued', 'not run') and r['state'] not in RESTORED]),
+                'not_run': len([r for r in rows if r['state'] == 'not run']),
                 'interrupted': interrupted, 'fields': fields, 'started': started, 'elapsed': _seconds(started, finished),
                 'target': f"C{mark['ordinal']}" if mark else None,
                 'finished': finished is not None}
@@ -636,6 +740,7 @@ class UiApi:
             result, job = {}, None   # that job's result belongs to another run
         numbers = {e['id']: i + 1 for i, e in enumerate(state['effects'])}
         by_id = {e['id']: e for e in state['effects']}
+        simulated = demo.is_demo(state['document'])
         steps = {s['step']: s for s in result.get('steps', [])}
         final, order = {}, []
         for e in events[start + 1:]:
@@ -651,7 +756,7 @@ class UiApi:
             checks = [v for v in state['verifications'] if v['effect'] == d['effect'] and v['created'] >= began['created']]
             check = checks[-1] if checks else None
             detail = (check or {}).get('detail') or []
-            source = TIER_LABEL.get((check or {}).get('tier'), '—')
+            source = 'SIM' if simulated else TIER_LABEL.get((check or {}).get('tier'), '—')
             if detail:
                 for item in detail:
                     rows.append({'field': _name(item.get('key')), 'expected': item.get('expected'), 'actual': item.get('actual'), 'source': source,
@@ -677,7 +782,7 @@ class UiApi:
                 continue
             eff = by_id.get(d['effect']) or {}
             sim = (eff.get('response') or {}).get('simulate') or {}
-            failed.append({'step': step_id, 'order': int(step_id.rsplit(':', 1)[1]) + 1, 'seq': numbers.get(d['effect']), 'detail': eff.get('detail'),
+            failed.append({'step': step_id, 'order': int(step_id.rsplit(':', 1)[1]) + 1, 'seq': numbers.get(d['effect']), 'detail': effect_title(eff) if eff else None,
                            'title': effect_title(eff) if eff else None,
                            'state': d['state'], 'evidence': (steps.get(step_id) or {}).get('evidence') or sim.get('note'),
                            'http': sim.get('http'), 'request': sim.get('request'), 'response': sim.get('response')})
@@ -693,11 +798,19 @@ class UiApi:
                 {'key': 'retry', 'title': f"Retry step {failed[0]['order']} as is", 'text': 'Builds a fresh plan for what is left and shows it before anything runs.'},
                 {'key': 'handoff', 'title': 'Fix it yourself in the live browser', 'text': 'Time Machine marks the recovery as handed to you and keeps the agent paused.'},
                 {'key': 'accept', 'title': 'Accept discrepancy', 'text': 'Keeps the current state. Recorded in the audit log as an accepted difference.'}]
-        kept = [{'detail': k['detail'], 'state': k['state']} for k in result.get('kept', [])]
+        kept = [{'detail': effect_title(by_id[k['effect']]) if k.get('effect') in by_id else k['detail'], 'state': k['state'],
+                 'icon': 'mail' if (by_id.get(k.get('effect')) or {}).get('kind') == 'message' or (by_id.get(k.get('effect')) or {}).get('category') == 'send'
+                 else 'credit-card' if (by_id.get(k.get('effect')) or {}).get('category') == 'financial' else 'lock'} for k in result.get('kept', [])]
         ok = run['state'] in RESTORED
+        # every step that could run was restored and checked; the run is only 'partial' because irreversible actions stay
+        only_kept = (not ok and not failed and not run.get('remaining') and not tally['mismatch'] and not tally['unverified'] and bool(done)
+                     and run['state'] == 'Partially restored')
         control = self.rt['control'].get(sid)
-        return {'state': run['state'], 'tone': 'ok' if ok else 'bad' if run['state'] == 'Failed' else 'warn',
-                'headline': f'Restored to {target} — verified' if ok and not tally['mismatch'] and not tally['unverified']
+        verb = 'Simulated restore of' if simulated else 'Restored to'
+        return {'state': run['state'], 'tone': 'ok' if ok or only_kept else 'bad' if run['state'] == 'Failed' else 'warn', 'simulated': simulated,
+                'only_kept': only_kept,
+                'headline': (f'{verb} {target} — ' + ('simulated checks match' if simulated else 'verified')) if ok and not tally['mismatch'] and not tally['unverified']
+                else (f'{verb} {target}, except {len(kept)} irreversible action' + ('s' if len(kept) != 1 else '') + ' that stay') if only_kept
                 else f'Partially restored — needs attention' if run['state'] == 'Partially restored'
                 else 'Recovery failed' if run['state'] == 'Failed' else 'Recovery needs review',
                 'target': target, 'counts': tally, 'checks': len(rows), 'operations': {'done': succeeded, 'total': len(done) + len(run.get('remaining', []))},
@@ -707,16 +820,18 @@ class UiApi:
                                     if unverified_fields else None),
                 'interrupted': next((k[9:] for k in ('recovery_paused', 'recovery_aborted') if any(e['kind'] == k for e in events[start:])), None),
                 'args': args, 'outcome': self._outcome(state), 'run_id': (job or {}).get('id'),
-                'evidence': [self._evidence(state, by_id, step_id, d, steps, began['created']) for step_id, d in done],
+                'evidence': [self._evidence(state, by_id, step_id, d, steps, began['created'], simulated) for step_id, d in done],
                 'demo': bool(result.get('demo')) or self._is_demo(sid)}
 
     @staticmethod
-    def _evidence(state, by_id, step_id, d, steps, since):
+    def _evidence(state, by_id, step_id, d, steps, since, simulated=False):
         eff = by_id.get(d['effect']) or {}
         text = (steps.get(step_id) or {}).get('evidence')
         if not text and d['state'] in RESTORED:
             checks = [v for v in state['verifications'] if v['effect'] == d['effect'] and v['created'] >= since and v['result'] == 'match']
             text = probes.evidence(checks[-1]['source'], checks[-1]['detail'] or []) if checks and checks[-1]['detail'] else 'Reversed'
+        if simulated:
+            text = demo.honest_text(text)
         return {'detail': effect_title(eff) if eff else d['effect'], 'state': d['state'], 'text': text}
 
     def accept_discrepancy(self, sid, note):

@@ -118,7 +118,7 @@ class ActionDetailTests(Base):
 
 class DemoRecoveryTests(Base):
     def test_a_demo_recovery_never_reaches_the_real_executor_and_can_end_partial(self):
-        sid = self.play('shopping')
+        sid = self.play('conflict')   # the scripted 409 lives in its own scenario, so Shopping's own rewind path succeeds
         out = self.run_recovery(sid, checkpoint=self.checkpoint(sid, 2))
         self.assertEqual(self.guard.calls, [])
         self.assertEqual(out['result']['state'], outcomes.PARTIAL)
@@ -144,7 +144,8 @@ class DemoRecoveryTests(Base):
         report = out['report']
         self.assertEqual(report['state'], outcomes.CONFIRMED)
         self.assertEqual(report['tone'], 'ok')
-        self.assertTrue(report['headline'].startswith('Restored to C1'))
+        self.assertTrue(report['headline'].startswith('Simulated restore of C1'))
+        self.assertTrue(report['simulated'])
         self.assertEqual((report['counts']['mismatch'], report['counts']['unverified']), (0, 0))
         self.assertEqual(report['failed'], [])
         self.assertGreater(report['counts']['match'], 0)
@@ -156,11 +157,11 @@ class DemoRecoveryTests(Base):
         self.assertEqual([s['seq'] for s in view['steps']], [11, 9, 7])   # #08 shares no state, so it is left alone
         out = self.run_recovery(sid, effects=[qty['id']])
         self.assertEqual(out['report']['state'], outcomes.CONFIRMED)
-        self.assertTrue(out['report']['headline'].startswith('Restored to the selected actions'))
+        self.assertTrue(out['report']['headline'].startswith('Simulated restore of the selected actions'))
         self.assertEqual(self.guard.calls, [])
 
     def test_progress_lists_planned_steps_as_queued_with_field_chips(self):
-        sid = self.play('shopping')
+        sid = self.play('conflict')
         preview = self.ui.rollback_preview(sid, checkpoint=self.checkpoint(sid, 2))
         self.ui._demo.delay = 0.4
         self.ui.recovery_start(sid, preview['plan']['receipt'], [], self.checkpoint(sid, 2), None)
@@ -180,7 +181,8 @@ class DemoRecoveryTests(Base):
         done = self.ui.progress(sid)
         self.assertTrue(done['finished'])
         self.assertEqual(done['failed'], 1)
-        self.assertEqual(done['queued'], 2)
+        self.assertEqual(done['queued'], 0)    # a finished run has nothing waiting: steps it never reached are 'not run'
+        self.assertEqual(done['not_run'], 2)
 
     def test_stale_receipt_is_refused(self):
         sid = self.play('workplace')
@@ -193,7 +195,7 @@ class DemoRecoveryTests(Base):
         self.assertIn('Session changed', self.ui.recovery_result(sid)['error'])
 
     def test_accepting_a_discrepancy_needs_a_note_and_is_audited(self):
-        sid = self.play('shopping')
+        sid = self.play('conflict')
         self.run_recovery(sid, checkpoint=self.checkpoint(sid, 2))
         with self.assertRaises(ValueError):
             self.ui.accept_discrepancy(sid, ' ')

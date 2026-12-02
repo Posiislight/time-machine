@@ -25,10 +25,10 @@ class DemoTests(unittest.TestCase):
     def scenario(self, sid):
         return next(s for s in demo.load() if s['id'] == sid)
 
-    def test_load_returns_three_unique_scenarios_with_the_documented_fields(self):
+    def test_load_returns_four_unique_scenarios_with_the_documented_fields(self):
         found = demo.load()
-        self.assertEqual(len(found), 3)
-        self.assertEqual(len({s['id'] for s in found}), 3)
+        self.assertEqual(len(found), 4)
+        self.assertEqual(len({s['id'] for s in found}), 4)
         for s in found:
             for field in ('id', 'title', 'subtitle', 'steps', 'reversibility', 'minutes', 'timeline', 'effects', 'checkpoints', 'branches'):
                 self.assertIn(field, s)
@@ -37,7 +37,7 @@ class DemoTests(unittest.TestCase):
         for scenario in demo.load():
             sid = demo.play(self.sessions, self.branches, scenario['id'], self.comp)
             state = self.sessions.state(sid)
-            self.assertEqual(state['document']['title'], '[Demo] ' + scenario['title'])
+            self.assertEqual(state['document']['title'], '[Simulated] ' + scenario['title'])
             self.assertEqual(state['document']['resources'], {'agent': {'recovery': 'logical', 'state': {'demo': True}}})
             self.assertEqual(len(state['effects']), len(scenario['effects']))
             self.assertEqual([c['label'] for c in state['checkpoints']], [c['label'] for c in scenario['checkpoints']])
@@ -87,7 +87,7 @@ class DemoTests(unittest.TestCase):
         rt = {'sessions': self.sessions, 'branches': self.branches, 'compensations': self.comp}
         ui = UiApi(rt)
         listed = ui.demo_scenarios()['scenarios']
-        self.assertEqual([s['id'] for s in listed], ['shopping', 'workplace', 'irreversible'])
+        self.assertEqual([s['id'] for s in listed], ['shopping', 'workplace', 'irreversible', 'conflict'])
         self.assertNotIn('effects', listed[0])
         out = ui.demo_play('shopping')
         self.assertEqual(len(self.sessions.effects(out['id'])), 12)

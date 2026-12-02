@@ -2,12 +2,12 @@
  {
   "id": "shopping",
   "title": "Shopping agent",
-  "subtitle": "The agent changed the wrong cart quantity. Find the mistake and reverse it.",
+  "subtitle": "The agent changed the wrong cart quantity. Find the mistake and rewind past it.",
   "session_title": "Restock Q4 office supplies",
   "steps": [
-   "Spot the 10 → 100 quantity change",
-   "Preview the rollback",
-   "Verify the cart matches checkpoint C2"
+   "Spot the paper quantity change 10 → 100 (#07)",
+   "Preview the rewind to checkpoint C2",
+   "Confirm and check the cart matches C2"
   ],
   "reversibility": "Reversible",
   "minutes": 3,
@@ -248,7 +248,6 @@
     "inverse": "restore_conditional",
     "at": "09:42:30",
     "seconds": 1.6,
-    "simulate": {"restore": "failed", "http": "409 Conflict", "request": "DELETE /account/addresses/5521", "response": "{ \"error\": \"address_in_use\", \"quote\": \"Q-2291\" }", "note": "Northwind attached the address to draft quote Q-2291 when checkout opened. The default address was restored; the saved entry remains."},
     "resources": [
      "https://northwind-supply.com/cart"
     ]
@@ -767,7 +766,8 @@
     "seconds": 2.4,
     "resources": [
      "https://northwind-supply.com/checkout"
-    ]
+    ],
+    "flag": "Approved by a person (Dana Reyes) before it ran — scripted"
    },
    {
     "tool": "navigate",
@@ -799,5 +799,388 @@
    "text": "Email orders@northwind-supply.com asking them to cancel order #NW-48213 and refund the card.",
    "expected": "Order #NW-48213 shows as cancelled and a refund is issued"
   }
+ },
+ {
+  "id": "conflict",
+  "title": "Recovery conflict",
+  "subtitle": "The store refuses one reversal. See how a partial recovery is reported, and what you can do next.",
+  "session_title": "Restock Q4 office supplies",
+  "steps": [
+   "Rewind to checkpoint C2",
+   "See the address step refused (scripted 409)",
+   "Choose retry, fix it yourself or accept"
+  ],
+  "reversibility": "Conditional",
+  "minutes": 2,
+  "timeline": [
+   {
+    "kind": "checkpoint",
+    "lane": 0
+   },
+   {
+    "kind": "action",
+    "lane": 0
+   },
+   {
+    "kind": "failed",
+    "lane": 0
+   },
+   {
+    "kind": "action",
+    "lane": 0
+   }
+  ],
+  "effects": [
+   {
+    "tool": "navigate",
+    "title": "Open northwind-supply.com",
+    "kind": "external",
+    "status": "completed",
+    "category": "read",
+    "source": "page",
+    "changed": {},
+    "before": {},
+    "after": {},
+    "inverse": null,
+    "at": "09:41:02",
+    "seconds": 1.4,
+    "resources": [
+     "https://northwind-supply.com/"
+    ]
+   },
+   {
+    "tool": "input.search",
+    "title": "Search “A4 copy paper 80gsm”",
+    "kind": "external",
+    "status": "completed",
+    "category": "read",
+    "source": "page",
+    "changed": {},
+    "before": {},
+    "after": {},
+    "inverse": null,
+    "at": "09:41:09",
+    "seconds": 0.9,
+    "resources": [
+     "https://northwind-supply.com/search"
+    ]
+   },
+   {
+    "tool": "cart.add",
+    "title": "Add A4 Copy Paper (box of 5 reams) × 10",
+    "kind": "change",
+    "status": "completed",
+    "category": "create",
+    "source": "store",
+    "changed": {
+     "Paper qty": "state",
+     "Line total": "state"
+    },
+    "before": {
+     "Paper qty": "0",
+     "Line total": "$0.00"
+    },
+    "after": {
+     "Paper qty": "10",
+     "Line total": "$289.90"
+    },
+    "inverse": "restore",
+    "at": "09:41:20",
+    "seconds": 1.0,
+    "resources": [
+     "https://northwind-supply.com/cart"
+    ],
+    "verify": [
+     {
+      "key": "Paper qty",
+      "expected": "10",
+      "actual": "10",
+      "ok": true
+     }
+    ],
+    "args": {
+     "sku": "NW-PA4-80",
+     "qty": 10
+    }
+   },
+   {
+    "tool": "cart.add",
+    "title": "Add HP 26A toner cartridge × 2",
+    "kind": "change",
+    "status": "completed",
+    "category": "create",
+    "source": "store",
+    "changed": {
+     "Toner qty": "state"
+    },
+    "before": {
+     "Toner qty": "0"
+    },
+    "after": {
+     "Toner qty": "2"
+    },
+    "inverse": "restore",
+    "at": "09:41:34",
+    "seconds": 1.0,
+    "resources": [
+     "https://northwind-supply.com/cart"
+    ],
+    "args": {
+     "sku": "HP-CF226A",
+     "qty": 2
+    }
+   },
+   {
+    "tool": "cart.coupon",
+    "title": "Apply coupon OFFICE15",
+    "kind": "change",
+    "status": "completed",
+    "category": "update",
+    "source": "store",
+    "changed": {
+     "Coupon": "state"
+    },
+    "before": {
+     "Coupon": "none"
+    },
+    "after": {
+     "Coupon": "OFFICE15"
+    },
+    "inverse": "restore",
+    "at": "09:41:51",
+    "seconds": 1.0,
+    "resources": [
+     "https://northwind-supply.com/cart"
+    ],
+    "args": {
+     "code": "OFFICE15"
+    }
+   },
+   {
+    "tool": "cart.remove",
+    "title": "Remove “Ergonomic mesh chair”",
+    "kind": "change",
+    "status": "completed",
+    "category": "delete",
+    "source": "store",
+    "changed": {
+     "Saved for later": "state"
+    },
+    "before": {
+     "Saved for later": "0"
+    },
+    "after": {
+     "Saved for later": "1"
+    },
+    "inverse": "restore",
+    "at": "09:42:07",
+    "seconds": 1.0,
+    "resources": [
+     "https://northwind-supply.com/cart"
+    ],
+    "args": {
+     "sku": "CH-ERGO-1"
+    }
+   },
+   {
+    "tool": "cart.update",
+    "title": "Change paper quantity 10 → 100",
+    "kind": "change",
+    "status": "completed",
+    "category": "update",
+    "source": "store",
+    "changed": {
+     "Paper qty": "state",
+     "Line total": "state",
+     "Cart total": "state"
+    },
+    "before": {
+     "Paper qty": "10",
+     "Line total": "$289.90",
+     "Cart total": "$454.65"
+    },
+    "after": {
+     "Paper qty": "100",
+     "Line total": "$2,899.00",
+     "Cart total": "$2,672.38"
+    },
+    "inverse": "restore",
+    "at": "09:42:18",
+    "flag": "Quantity jumped from 10 to 100; the order total grew 6x",
+    "seconds": 1.2,
+    "resources": [
+     "https://northwind-supply.com/cart"
+    ],
+    "verify": [
+     {
+      "key": "DOM qty field",
+      "expected": "100",
+      "actual": "100",
+      "ok": true
+     },
+     {
+      "key": "API qty",
+      "expected": "100",
+      "actual": "100",
+      "ok": true
+     }
+    ],
+    "args": {
+     "item": 8812,
+     "qty": 100
+    }
+   },
+   {
+    "tool": "form.submit",
+    "title": "Set delivery address to Warehouse B",
+    "kind": "change",
+    "status": "completed",
+    "category": "update",
+    "source": "page",
+    "changed": {
+     "Deliver to": "state"
+    },
+    "before": {
+     "Deliver to": "Head office"
+    },
+    "after": {
+     "Deliver to": "Warehouse B"
+    },
+    "inverse": "restore_conditional",
+    "at": "09:42:30",
+    "seconds": 1.6,
+    "simulate": {
+     "restore": "failed",
+     "http": "409 Conflict",
+     "request": "DELETE /account/addresses/5521",
+     "response": "{ \"error\": \"address_in_use\", \"quote\": \"Q-2291\" }",
+     "note": "Northwind attached the address to draft quote Q-2291 when checkout opened. The default address was restored; the saved entry remains."
+    },
+    "resources": [
+     "https://northwind-supply.com/cart"
+    ]
+   },
+   {
+    "tool": "cart.shipping",
+    "title": "Select next-day shipping (+$24.00)",
+    "kind": "change",
+    "status": "completed",
+    "category": "update",
+    "source": "store",
+    "changed": {
+     "Shipping": "state",
+     "Cart total": "state"
+    },
+    "before": {
+     "Shipping": "Standard · $0.00",
+     "Cart total": "$2,672.38"
+    },
+    "after": {
+     "Shipping": "Next-day · $24.00",
+     "Cart total": "$2,696.38"
+    },
+    "inverse": "restore",
+    "at": "09:42:44",
+    "seconds": 1.0,
+    "resources": [
+     "https://northwind-supply.com/cart"
+    ]
+   },
+   {
+    "tool": "payment.verify",
+    "title": "Validate corporate card",
+    "kind": "external",
+    "status": "not_completed",
+    "category": "read",
+    "source": "page",
+    "changed": {},
+    "before": {},
+    "after": {},
+    "inverse": null,
+    "at": "09:42:58",
+    "seconds": 2.1,
+    "resources": [
+     "https://northwind-supply.com/checkout"
+    ]
+   },
+   {
+    "tool": "navigate",
+    "title": "Proceed to checkout",
+    "kind": "change",
+    "status": "completed",
+    "category": "update",
+    "source": "store",
+    "changed": {
+     "Checkout step": "state",
+     "Cart total": "state"
+    },
+    "before": {
+     "Checkout step": "Cart"
+    },
+    "after": {
+     "Checkout step": "Checkout",
+     "Cart total": "$2,696.38"
+    },
+    "inverse": "restore",
+    "at": "09:43:05",
+    "seconds": 1.0,
+    "resources": [
+     "https://northwind-supply.com/checkout"
+    ]
+   },
+   {
+    "tool": "order.submit",
+    "title": "Place order",
+    "kind": "payment",
+    "status": "awaiting_approval",
+    "category": "financial",
+    "source": null,
+    "changed": {
+     "Order": "state"
+    },
+    "before": {
+     "Order": "none"
+    },
+    "after": {
+     "Order": "placed"
+    },
+    "inverse": null,
+    "at": "queued",
+    "seconds": 0,
+    "resources": [
+     "https://northwind-supply.com/checkout"
+    ]
+   }
+  ],
+  "checkpoints": [
+   {
+    "label": "Paper added to cart",
+    "after": 3
+   },
+   {
+    "label": "Coupon applied",
+    "after": 5
+   },
+   {
+    "label": "Shipping selected",
+    "after": 9
+   }
+  ],
+  "branches": [
+   {
+    "name": "fix-paper-qty",
+    "checkpoint": 2,
+    "status": "draft",
+    "mode": "only",
+    "prompt": "Keep paper at 10 boxes, then check out."
+   },
+   {
+    "name": "attempt-1",
+    "checkpoint": 1,
+    "status": "historical",
+    "mode": "only",
+    "prompt": "Abandoned after the coupon was rejected."
+   }
+  ]
  }
 ]

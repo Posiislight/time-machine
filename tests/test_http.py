@@ -115,7 +115,7 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(self.request('/api/ui/branches?id='+sid)[1]['branches'][0]['name'],'main')
             self.assertEqual(self.request('/api/ui/nothing')[0],404)
             status,scenarios=self.request('/api/ui/demo/scenarios')
-            self.assertEqual((status,len(scenarios['scenarios'])),(200,3))
+            self.assertEqual((status,len(scenarios['scenarios'])),(200,4))
             self.assertEqual(self.request('/api/ui/demo/play',{'id':'shopping'},token=False)[0],403)
             status,played=self.request('/api/ui/demo/play',{'id':'shopping'})
             self.assertEqual(status,200)

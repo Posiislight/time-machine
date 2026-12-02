@@ -83,7 +83,7 @@ class UiApiTests(unittest.TestCase):
         self.rt['control'].set(sid, 'paused')
         self.assertEqual(self.row(sid)['status'], 'paused')
         self.rt['control'].set(sid, 'stopped')
-        self.assertEqual(self.row(sid)['status'], 'idle')
+        self.assertEqual(self.row(sid)['status'], 'stopped')
         self.rt['control'].set(sid, 'running')
         self.sessions.record(sid, 'recovery_started', {'total': 2})
         self.assertEqual(self.row(sid)['status'], 'recovering')
