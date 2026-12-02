@@ -26,6 +26,9 @@ AUDIT_KINDS = ('session_', 'recovery_', 'compensation_', 'discrepancy_', 'irreve
 TIER_LABEL = {'service': 'API', 'page': 'DOM', 'manual': 'Manual', 'none': '—'}
 
 
+NOT_RUN = ('unsupported', 'held_back')   # plan steps the executor records but never runs
+
+
 def _words(text):
     return {w[:4] for w in re.findall(r'[a-z]{3,}', str(text).lower())}
 
@@ -403,7 +406,10 @@ class UiApi:
             how = (f"{s['call']['tool']}({', '.join(f'{k}={v}' for k, v in sorted((s['call'].get('args') or {}).items()))})"
                    if s.get('call') else ' · '.join(f'{k} ← {_show(v)}' for k, v in (s.get('expected_changes') or {}).items() if v is not None))
             steps.append({**s, 'title': effect_title(e), 'seq': number[e['id']], 'tool': e.get('tool') or e['kind'], 'reversibility': undo_rules.classify(e),
-                          'how': how, 'inverse': e.get('inverse')})
+                          'how': how if s.get('source') not in NOT_RUN else '', 'inverse': e.get('inverse'),
+                          'runnable': s.get('source') not in NOT_RUN, 'depends_on': s.get('depends_on') or [],
+                          'held_back_by': s.get('held_back_by')})
+        runnable = [s for s in steps if s['runnable']]
         kept = [{**k, 'title': effect_title(by_id[k['effect']]) if k['effect'] in by_id else None, 'seq': number.get(k['effect']), 'tool': (by_id.get(k['effect']) or {}).get('tool'),
                  'at': ((by_id.get(k['effect']) or {}).get('response') or {}).get('demo_time')} for k in plan.get('kept', [])]
         moving = {s['effect'] for s in steps} | {k['effect'] for k in kept} | set(plan.get('cancel', []))
@@ -419,8 +425,8 @@ class UiApi:
         for e in everything:
             if e['status'] == 'completed':
                 now.update(e.get('after') or {})
-        for e in everything:
-            if e['id'] in {s['effect'] for s in steps}:
+        for e in everything:   # only steps that will actually run can change what the fields read afterwards
+            if e['id'] in {s['effect'] for s in runnable}:
                 for k in order_fields(sorted(e.get('changed') or {}), e['detail']):
                     if k not in back:
                         back[k], owner[k] = (e.get('before') or {}).get(k), e['id']
@@ -435,9 +441,11 @@ class UiApi:
                       'after': ({'seq': number[at['id']], 'detail': at['detail'], 'time': (at.get('response') or {}).get('demo_time')} if at else None)}
         view = {'steps': steps, 'kept': kept, 'unchanged': unchanged, 'expected': rows, 'expected_same': same, 'target': target,
                 'selected': [{'effect': e['id'], 'seq': number[e['id']]} for e in scoped],
-                'counts': {'scope': len(steps) + len(kept) + len(unchanged), 'reversed': len(steps), 'unchanged': len(unchanged),
-                           'conditional': len([s for s in steps if s['reversibility'] == 'conditional']), 'irreversible': len(kept),
-                           'approvals': len([s for s in steps if s.get('needs_approval')])},
+                'counts': {'scope': len(steps) + len(kept) + len(unchanged), 'reversed': len(runnable), 'unchanged': len(unchanged),
+                           'conditional': len([s for s in runnable if s['reversibility'] == 'conditional']), 'irreversible': len(kept),
+                           'unsupported': len([s for s in steps if s.get('source') == 'unsupported']),
+                           'held_back': len([s for s in steps if s.get('source') == 'held_back']),
+                           'approvals': len([s for s in runnable if s.get('needs_approval')])},
                 'host': _host(everything), 'paused': self.rt['control'].get(sid)['state'] == 'paused', 'demo': self._is_demo(sid)}
         return {'plan': plan, 'view': view}
 
@@ -513,7 +521,8 @@ class UiApi:
     def forward(self):
         with self._lock:
             if self._forward is None:
-                self._forward = self.rt.get('forward') or Forward(self.rt['sessions'], self.rt.get('adapters') or {}, self._is_demo, delay=1.0, title=effect_title)
+                self._forward = self.rt.get('forward') or Forward(self.rt['sessions'], self.rt.get('adapters') or {}, self._is_demo, delay=1.0, title=effect_title,
+                                                              observed=self.rt.get('observed'))
             return self._forward
 
     def forward_preview(self, sid, checkpoint=None, effects=None):

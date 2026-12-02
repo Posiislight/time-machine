@@ -32,8 +32,9 @@ def _moved(adapter, effect, current, keys):
 
 
 class Forward:
-    def __init__(self, sessions, adapters, is_demo=lambda sid: False, delay=0.0, title=None):
+    def __init__(self, sessions, adapters, is_demo=lambda sid: False, delay=0.0, title=None, observed=None):
         self.sessions, self.adapters, self.is_demo, self.delay = sessions, adapters, is_demo, delay
+        self.observed = observed   # recent reads that putting a value back makes stale
         self.title = title or (lambda effect: effect['detail'])   # short words for a step in reasons
 
     # -- which actions ------------------------------------------------------------------------------------------------
@@ -125,8 +126,18 @@ class Forward:
         if not runnable:
             raise ValueError('Nothing here can be put back by Time Machine. ' + FOR_AGENT + '.')
         self.sessions.record(sid, 'forward_started', {'total': len(runnable), 'checkpoint': checkpoint})
-        results = []
+        results, held, failed = [], [], {}
+        parents = {}
+        for earlier, later in undo.edges(self.sessions.effects(sid)):
+            parents.setdefault(later, set()).add(earlier)
+        details = {s['effect']: s['detail'] for s in plan['steps']}
         for step in plan['steps']:
+            blocker = next((failed[p] for p in parents.get(step['effect'], ()) if p in failed), None)
+            if blocker:   # it builds on something that was not put back: putting it back alone would be inconsistent
+                failed[step['effect']] = blocker
+                held.append({'step': step['id'], 'effect': step['effect'], 'detail': step['detail'], 'by': blocker,
+                             'reason': f"Not put back: it builds on {details.get(blocker, 'an earlier action')}, which was not"})
+                continue
             if step['source'] == 'unsupported':
                 results.append({'step': step['id'], 'effect': step['effect'], 'detail': step['detail'], 'state': outcomes.UNSUPPORTED,
                                 'evidence': step['note']})
@@ -144,14 +155,15 @@ class Forward:
                                                        'seconds': round(time.monotonic() - began, 2)})
             results.append({'step': step['id'], 'effect': step['effect'], 'detail': step['detail'], 'state': state, 'evidence': evidence})
             if state not in outcomes.RESTORED:
-                break
-        done = {r['step'] for r in results}
+                failed[step['effect']] = step['effect']   # later steps that build on it are held; independent ones go on
+        done = {r['step'] for r in results} | {h['step'] for h in held}
         remaining = [s['id'] for s in plan['steps'] if s['id'] not in done]
         states = [r['state'] for r in results if r['state'] != outcomes.UNSUPPORTED]
-        out = {'steps': results, 'remaining': remaining, 'state': outcomes.run_state(states, len(remaining)),
+        out = {'steps': results, 'held_back': held, 'remaining': remaining,
+               'state': outcomes.run_state(states, len(remaining) + len(held)),
                'checkpoint': checkpoint, 'demo': any(s['source'] == 'demo' for s in plan['steps'])}
         self.sessions.record(sid, 'forward_run', {'state': out['state'], 'steps': [[r['step'], r['state']] for r in results],
-                                                  'remaining': remaining})
+                                                  'held_back': [h['step'] for h in held], 'remaining': remaining})
         return out
 
     def _effect(self, sid, eid):
@@ -172,6 +184,8 @@ class Forward:
         if _moved(adapter, e, current, keys):
             self.sessions.verify(sid, e['id'], source, tier, 'drift', adapter.matches(before, current, keys))
             return outcomes.CONFLICT, 'Changed since the rollback; nothing was touched'
+        if self.observed and e.get('server'):   # this write bypasses the Gate: retire what was seen there
+            self.observed.touch(e['server'], e.get('resources') or [])
         try:
             adapter.restore(target, {k: after.get(k) for k in keys}, current)
         except Exception as error:

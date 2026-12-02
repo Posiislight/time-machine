@@ -125,10 +125,10 @@ class ComputerScopeTests(unittest.TestCase):
         self.assertEqual(e['before'], {'file:/data/cfg': 'B-ORIGINAL'})
         self.assertEqual(self.f.calls[0], ('read_file', {'path': '/data/cfg', 'computer_id': 'c2'}))   # probed fresh
 
-    def test_read_on_same_computer_is_reused(self):
+    def test_read_on_same_computer_is_not_trusted_as_before_state(self):
         e = self._write_after_read('c1', 'c1')
         self.assertEqual(e['before'], {'file:/data/cfg': 'A-CONTENT'})
-        self.assertEqual([c[0] for c in self.f.calls][0], 'write_file')   # no fresh read before the write
+        self.assertEqual([c[0] for c in self.f.calls][:2], ['read_file', 'write_file'])   # fresh read before the write
 
 
 class FileProbeTests(unittest.TestCase):

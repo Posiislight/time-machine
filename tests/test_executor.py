@@ -117,10 +117,18 @@ class ExecutorTests(unittest.TestCase):
                                              'remove_notice': {'inputSchema': {'type': 'object', 'properties': {'id': {}}, 'required': ['id']}}}
         self.client.handlers['remove_notice'] = lambda a: ok()
         as_send = {'category': 'send', 'confidence': 'hinted', 'resources': [], 'pattern_id': None}
-        with mock.patch('classifier.classify', return_value=as_send):   # the inverse looks like a send: the Gate must refuse it
+        with mock.patch('classifier.classify', return_value=as_send):   # the inverse looks like a send: never planned to run
+            plan = self.planner.plan(self.sid, effects=[eid])
             out = self.execute([eid], 'all')
-        self.assertEqual(out['steps'][0]['state'], outcomes.FAILED)
+        self.assertEqual(plan['steps'][0]['source'], 'unsupported')   # the preview already says so
+        self.assertEqual(out['steps'][0]['state'], outcomes.UNSUPPORTED)
         self.assertEqual(self.client.calls, [])
+
+    def test_gate_still_refuses_a_recovery_send_that_reaches_it(self):
+        import actions
+        act = {**actions.normalize('recovery', 'crm', 'remove_notice', {'id': 'n1'}, session=self.sid),
+               'category': 'send', 'resources': [], 'parent': 'x', 'op_key': 'y'}
+        self.assertEqual(self.gate.begin(self.sid, act)['decision'], 'refuse')
 
     def test_stale_receipt_and_held_cancel(self):
         eid = self.probed(2)

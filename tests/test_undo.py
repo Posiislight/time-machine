@@ -114,7 +114,7 @@ class UndoTests(unittest.TestCase):
             original(*a); self.probe.fail_reads = 1
         self.probe.restore = restore_then_break
         result = self.engine_undo.run(self.sid, qty, plan['receipt'], True)
-        self.assertEqual(result['stopped']['reason'], 'read_failed')
+        self.assertEqual(result['stopped']['reason'], 'result_unread')   # the restore ran; its result is unknown
         self.assertEqual(self.effects()[0]['status'], 'completed')
         self.assertEqual(self.engine.state(self.sid)['verifications'][-1]['result'], 'not_checked')
 

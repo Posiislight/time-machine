@@ -79,11 +79,14 @@ class Gate:
         return f"{action['args_hash']}:{1 + sum(1 for e in effects if e.get('args_hash') == action['args_hash'])}"
 
     def _before(self, action, probe):
+        """An earlier observation of the one resource this action names, for actions without a probe.
+
+        A probed action always reads afresh (Recorder.begin): its before-state is what a later undo writes back and checks
+        against, so it must never come from a value that a shell command, a GUI click, a restore or anything outside Time
+        Machine may have changed since. Unprobed actions only get a best-effort value from the current generation."""
         resources = action.get('resources') or []
-        if not self.observed or len(resources) != 1:
+        if probe or not self.observed or len(resources) != 1:
             return None
-        if probe:
-            return self.observed.get(action['server'], resources[0], self.ttl)
         seen = self.observed.latest(action['server'], resources[0])
         return seen['values'] if seen else None
 
@@ -113,8 +116,8 @@ class Gate:
                                          {'evidence': 'Approved; recorded again as the action that ran'})
             if before is not None and not probe:
                 self.sessions.record(sid, 'observed_before', {'id': eid, 'note': 'Before-state taken from an earlier read, not a fresh probe'})
-            if self.observed and action.get('resources'):
-                self.observed.invalidate(action['server'], action['resources'])
+            if self.observed:   # this call may change the scope, named resources or not
+                self.observed.touch(action['server'], action.get('resources') or [])
             if decision.get('flag'):
                 self.sessions.record(sid, 'unknown_tool', {'server': action['server'], 'tool': action['tool']})
             out = {**decision, 'effect': eid}

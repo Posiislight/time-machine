@@ -138,11 +138,12 @@ class GateTests(unittest.TestCase):
         self.gate.settle(self.sid, eid, ok())
         self.assertEqual(self.only()['status'], 'completed')
 
-    def test_fresh_observed_value_replaces_the_probe_read(self):
-        self.observed.put('s', 'store:a', {'store:a': 1}, 'store', 'service')
+    def test_probed_write_always_reads_its_before_state_afresh(self):
+        # an observed value may be stale (a shell command, a click or a restore changed it): never a probed before-state
+        self.observed.put('s', 'store:a', {'store:a': 0}, 'store', 'service')
         reads = self.probe.reads
         self.gate.begin(self.sid, action('update', resources=['store:a']), probe={'source': 'store', 'target': {}})
-        self.assertEqual(self.probe.reads, reads)
+        self.assertEqual(self.probe.reads, reads + 1)
         self.assertEqual(self.only()['before'], {'store:a': 1})
         self.assertIsNone(self.observed.get('s', 'store:a', 30))   # invalidated by the write
 
