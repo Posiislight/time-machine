@@ -47,8 +47,12 @@ def _narrative(effect, order):
     host, response = _host([effect]), effect.get('response') or {}
     when = response.get('demo_time')
     before, after, changed = effect.get('before') or {}, effect.get('after') or {}, effect.get('changed') or {}
-    parts = ['The agent ran ' + str(effect.get('tool') or effect['kind']) + (' on ' + host if host else '')
-             + (' at ' + when if when and when != 'queued' else '') + '.']
+    observed = _SIDE_EFFECT.search(str(effect.get('detail') or ''))
+    if observed:
+        parts = ['An earlier step caused this: ' + observed.group(1).strip().rstrip('.') + '.']
+    else:
+        parts = ['The agent ran ' + str(effect.get('tool') or effect['kind']) + (' on ' + host if host else '')
+                 + (' at ' + when if when and when != 'queued' else '') + '.']
     moves = [f'{k} went from {_show(before.get(k))} to {_show(after.get(k))}' for k in order
              if k in changed and str(before.get(k)) != str(after.get(k))][:3]
     if effect['status'] == 'not_completed':
@@ -59,6 +63,9 @@ def _narrative(effect, order):
         parts.append('Its outcome is not confirmed yet.')
     elif moves:
         parts.append('; '.join(moves) + '.')
+    elif undo_rules.classify(effect) == 'irreversible':
+        parts.append('It reached the outside world and cannot be taken back.' if effect['kind'] in ('message', 'payment') or effect.get('category') in ('send', 'financial')
+                     else 'Its outcome was not observed by any probe, so Time Machine cannot undo or verify it.')
     else:
         parts.append('It only read from the page; no state changed.')
     if response.get('flag'):
@@ -132,8 +139,14 @@ def action_phrase(effect):
     return (_PAST.get(verb, verb.capitalize()) + (' ' + obj if obj else '')).strip()
 
 
+_SIDE_EFFECT = re.compile(r'side effect seen \(\d+ new entr(?:y|ies)\):\s*(.+)$', re.I | re.S)
+
+
 def effect_title(effect):
     """Short title from what the step actually did; the agent's own text (written before the action) stays secondary."""
+    seen = _SIDE_EFFECT.search(str(effect.get('detail') or ''))
+    if seen:   # a side effect the probe observed (the address-change email): say what left, not who caused it
+        return 'Side effect: ' + _clip(seen.group(1), 72)
     probed = (effect.get('source') or (effect.get('probe') or {}).get('source')) == 'store'
     if not probed or effect.get('tool') or effect['status'] not in ('completed', 'undone'):   # recorded demos and MCP tools describe themselves
         if _is_reasoning(effect):
@@ -328,7 +341,8 @@ class UiApi:
         keys = set(effect.get('before') or {}) | set(effect.get('after') or {})
         order = order_fields(sorted(keys), effect['detail'])
         kind = undo_rules.classify(effect)
-        return {'what': effect['detail'], 'title': effect_title(effect), 'reasoning': effect['detail'], 'narrative': _narrative(effect, order), 'order': order,
+        return {'what': effect['detail'], 'title': effect_title(effect), 'reasoning': effect['detail'] if _is_reasoning(effect) and not _SIDE_EFFECT.search(effect['detail']) else None,
+                'description': effect['detail'], 'narrative': _narrative(effect, order), 'order': order,
                 'simulated': demo.is_demo(state['document']),
                 'before': effect.get('before'), 'after': effect.get('after'),
                 'reversibility': kind, 'inverse': effect.get('inverse'), 'dependencies': deps,
@@ -446,7 +460,7 @@ class UiApi:
         quiet = [effect_title(eff) for eff, _ in undone if not state_changes(eff)]
         undone_text = '; '.join(dict.fromkeys(back + quiet))
         reasons = {'not reached': 'not reached', 'Conflict detected': 'changed since', 'Uncertain': 'could not be checked',
-                   'Unsupported': 'no way to undo it', 'Irreversible': 'cannot be undone'}
+                   'Unsupported': 'no way to undo it', 'Irreversible': 'cannot be undone', 'held_back': 'left in place: a later step depends on it'}
         left_text = '; '.join(dict.fromkeys(f'{effect_title(eff)} ({reasons.get(s, s.lower())})' for eff, s in left))
         if undone and not left:
             text = 'Undone: ' + undone_text + (' (simulated)' if simulated else ' (checked in the store)' if in_store else '')
@@ -586,7 +600,8 @@ class UiApi:
                 'done': len([r for r in rows if r['state'] in RESTORED]),
                 'running': len([r for r in rows if r['state'] == 'running']),
                 'queued': len([r for r in rows if r['state'] == 'queued']),
-                'failed': len([r for r in rows if r['state'] not in ('running', 'queued', 'not run') and r['state'] not in RESTORED]),
+                'failed': len([r for r in rows if r['state'] not in ('running', 'queued', 'not run', 'held_back') and r['state'] not in RESTORED]),
+                'held_back': len([r for r in rows if r['state'] == 'held_back']),
                 'not_run': len([r for r in rows if r['state'] == 'not run']),
                 'interrupted': interrupted, 'fields': fields, 'started': started, 'elapsed': _seconds(started, finished),
                 'target': f"C{mark['ordinal']}" if mark else None,
@@ -751,6 +766,10 @@ class UiApi:
                     final[d['step']] = d
                     order.append(d['step'])
         done = [(sid_step, final[sid_step]) for sid_step in dict.fromkeys(order)]
+        held = [{'seq': numbers.get(d['effect']), 'detail': effect_title(by_id[d['effect']]) if d.get('effect') in by_id else d.get('effect'),
+                 'reason': (next((x for x in result.get('held_back', []) if x.get('step') == sid_step), {}) or {}).get('reason')
+                 or 'Left in place: a later step that depends on it stays in effect'} for sid_step, d in done if d['state'] == 'held_back']
+        done = [(sid_step, d) for sid_step, d in done if d['state'] != 'held_back']
         rows = []
         for step_id, d in done:
             eff = by_id.get(d['effect']) or {}
@@ -816,7 +835,7 @@ class UiApi:
                 else 'Recovery failed' if run['state'] == 'Failed' else 'Recovery needs review',
                 'target': target, 'counts': tally, 'checks': len(rows), 'operations': {'done': succeeded, 'total': len(done) + len(run.get('remaining', []))},
                 'finished': runs[-1]['created'], 'duration': _seconds(began['created'], runs[-1]['created']), 'run': f"rcv_{runs[-1]['seq']:04x}",
-                'paused': control['state'] == 'paused', 'rows': rows, 'failed': failed, 'options': options, 'kept': kept,
+                'paused': control['state'] == 'paused', 'rows': rows, 'failed': failed, 'options': options, 'kept': kept, 'held_back': held,
                 'unverified_note': (f"{unverified_fields[0]['field']} could not be read. Unverified is not the same as restored — reconnect the account to check it."
                                     if unverified_fields else None),
                 'interrupted': next((k[9:] for k in ('recovery_paused', 'recovery_aborted') if any(e['kind'] == k for e in events[start:])), None),

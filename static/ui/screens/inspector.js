@@ -54,7 +54,8 @@ export function inspector(ctx) {
     const others = effects.map((e, i) => ({ e, n: pad(i + 1) })).filter(x => x.e.id !== effect.id && !detail.dependencies.some(d => d.effect === x.e.id));
     return [
       section('What happened', null, h('p', null, detail.narrative || detail.what)),
-      detail.reasoning && detail.title && detail.reasoning !== detail.title ? section('Agent’s reasoning (written before the action)', null, h('p', { class: 'muted' }, detail.reasoning)) : null,
+      detail.reasoning && detail.title && detail.reasoning !== detail.title ? section('Agent’s reasoning (written before the action, not verified)', null, h('p', { class: 'muted' }, detail.reasoning))
+        : detail.description && detail.title && detail.description !== detail.title ? section('Recorded description', null, h('p', { class: 'muted' }, detail.description)) : null,
       section('State before → after', rows.length ? h('button', { type: 'button', class: 'link', on: { click: nav.compare } }, 'Compare states') : null,
         rows.length ? stateTable(rows) : h('p', { class: 'muted' }, 'No state was recorded for this action.')),
       section('Reversibility · inverse operation', verified ? h('span', { class: 'ok-note', title: 'A later read of the app matched the expected values' }, icon('shield-check', 12), 'checked by reading the app')
@@ -104,7 +105,7 @@ export function inspector(ctx) {
     h('div', { class: 'pair' }, act('diamond', checkpoint ? `Inspect checkpoint C${checkpoint.ordinal}` : 'No checkpoint before this', nav.checkpoint, { disabled: !checkpoint }),
       act('columns-2', 'Compare states', nav.compare)),
     h('div', { class: 'pair' }, act('git-branch-plus', 'Rewind & branch', nav.rewind, { disabled: !checkpoint, title: checkpoint ? '' : 'Needs a checkpoint before this action' }),
-      readOnly || undone ? null : act('ban', `Undo only #${number}`, nav.undo, { disabled: dependents.length > 0, title: reason || '' })),
+      readOnly || undone || detail.reversibility === 'irreversible' ? null : act('ban', `Undo only #${number}`, nav.undo, { disabled: dependents.length > 0, title: reason || '' })),
     reason && !readOnly ? h('div', { class: 'why' }, icon('info', 12), h('span', null, reason)) : null);
 
   const body = h('div', { class: 'insp-body' }, tab === 'evidence' ? evidence() : tab === 'raw' ? raw() : overview());
