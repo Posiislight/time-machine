@@ -87,7 +87,7 @@ export async function rollbackScreen({ params, query }) {
   const renderTable = () => {
     const rows = [...view.expected, ...(showSame ? view.expected_same : [])].map(r => ({ field: r.field, before: r.now, after: r.after, tone: r.tone }));
     table.replaceChildren(rows.length ? h('div', { class: 'rb-cols' }, h('span', null, 'Field'), h('span', null, 'Now (live)'), h('span', null, 'After rollback')) : h('p', { class: 'muted' }, 'No recorded values change.'),
-      rows.length ? stateTable(rows) : null);
+      ...(rows.length ? [stateTable(rows)] : []));   // replaceChildren(null) would print "null"
   };
   renderTable();
   const right = h('div', { class: 'rb-right' },
