@@ -54,7 +54,8 @@ def _narrative(effect, order):
     if observed:
         parts = ['An earlier step caused this: ' + observed.group(1).strip().rstrip('.') + '.']
     else:
-        parts = ['The agent ran ' + str(effect.get('tool') or effect['kind']) + (' on ' + host if host else '')
+        did = action_phrase(effect) if str(effect.get('tool') or '').startswith('computer.') else None
+        parts = [('The agent ' + did[0].lower() + did[1:] if did else 'The agent ran ' + str(effect.get('tool') or effect['kind'])) + (' on ' + host if host else '')
                  + (' at ' + when if when and when != 'queued' else '') + '.']
     moves = [f'{k} went from {_show(before.get(k))} to {_show(after.get(k))}' for k in order
              if k in changed and str(before.get(k)) != str(after.get(k))][:3]
@@ -118,9 +119,14 @@ def _clip(text, n=64):
     return text if len(text) <= n else text[:n - 1].rstrip(' ,;:') + '…'
 
 
+def _self_described(effect):
+    """MCP tools and recorded demos describe themselves. The live agent's computer.* steps do not: their detail is the model's text."""
+    return bool(effect.get('tool')) and not str(effect['tool']).startswith('computer.')
+
+
 def _is_reasoning(effect):
     """Live agent steps store the model's own explanation as their description: long, first-person, not a title."""
-    if effect.get('tool') or effect.get('channel') == 'demo':
+    if _self_described(effect) or effect.get('channel') == 'demo':
         return False
     text = str(effect.get('detail') or '')
     return len(text) > 70 or bool(re.search(r"\b(I|I'll|I'm|I will|let me|we)\b", text))
@@ -131,7 +137,7 @@ def action_phrase(effect):
     args = effect.get('args_redacted') or {}
     kind = args.get('action') or str(effect.get('tool') or '').rsplit('.', 1)[-1]
     if kind in ACTION_VERBS:
-        target = args.get('text') if kind in ('type', 'key') else args.get('label') or args.get('url')
+        target = args.get('text') if kind in ('type', 'key') else args.get('label') or args.get('target') or args.get('url')
         return ACTION_VERBS[kind] + (f' “{_clip(target, 40)}”' if target else '')
     found = _SAYS.search(str(effect.get('detail') or ''))
     if not found:
@@ -151,15 +157,15 @@ def effect_title(effect):
     if seen:   # a side effect the probe observed (the address-change email): say what left, not who caused it
         return 'Side effect: ' + _clip(seen.group(1), 72)
     probed = (effect.get('source') or (effect.get('probe') or {}).get('source')) == 'store'
-    if not probed or effect.get('tool') or effect['status'] not in ('completed', 'undone'):   # recorded demos and MCP tools describe themselves
+    if not probed or _self_described(effect) or effect['status'] not in ('completed', 'undone'):   # recorded demos and MCP tools describe themselves
         if _is_reasoning(effect):
             return action_phrase(effect) or 'Agent step: ' + _clip(effect['detail'], 56)
         return effect['detail']
     moves = []
     for name, was, now in state_changes(effect):
         moves.append(f'Changed {name} {_show(was)} → {_show(now)}' if name.endswith('quantity') else f'Set {name} to {_show(now)}')
-    if not moves:
-        return NO_CHANGE_TITLE
+    if not moves:   # the recorded action is a fact; the store read shows it changed nothing
+        return (action_phrase(effect) if effect.get('args_redacted') else None) or NO_CHANGE_TITLE
     return moves[0] if len(moves) == 1 else '; '.join(moves[:2]) + (f' and {len(moves) - 2} more' if len(moves) > 2 else '')
 
 

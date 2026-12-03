@@ -128,6 +128,22 @@ class TitleTests(unittest.TestCase):
         self.assertEqual(uiapi.ui_kind(e), 'unobserved')
         self.assertEqual(uiapi.ui_kind({**e, 'kind': 'message', 'category': 'send'}), 'irreversible')
 
+    def live_click(self, target, changed=None, before=None, after=None):
+        return self.effect('The paper quantity field shows 6, so I click its Update quantity button to save the change.',
+                           tool='computer.left_click', source='store', probe={'source': 'store'}, changed=changed or {},
+                           before=before or {}, after=after or {}, args_redacted={'action': 'left_click', 'target': target})
+
+    def test_live_computer_steps_are_titled_by_the_observed_change_not_the_models_sentence(self):   # seen on real S1 runs
+        e = self.live_click('Update quantity (Paper)', {'store:cart:item:paper:qty': 'state', 'store:cart:total': 'derived'},
+                            {'store:cart:item:paper:qty': 10, 'store:cart:total': 1}, {'store:cart:item:paper:qty': 6, 'store:cart:total': 2})
+        self.assertIn('10 → 6', uiapi.effect_title(e))
+        self.assertNotIn('so I click', uiapi.effect_title(e))
+        self.assertTrue(uiapi._is_reasoning(e))
+
+    def test_live_computer_steps_with_no_change_name_the_recorded_click(self):
+        self.assertEqual(uiapi.effect_title(self.live_click('Shipping method')), 'Clicked “Shipping method”')
+        self.assertIn('The agent clicked “Shipping method”', uiapi._narrative(self.live_click('Shipping method'), []))
+
     def test_short_tool_titles_are_kept(self):
         self.assertEqual(uiapi.effect_title(self.effect('write_file report.txt', tool='write_file')), 'write_file report.txt')
 
