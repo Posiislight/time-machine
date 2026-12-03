@@ -194,7 +194,7 @@ export async function workspaceScreen({ params, query }) {
     else if (S.data.forwarding) text = [icon('loader-circle', 14, 'var(--info)'), h('span', null, 'Rolling forward…')];
     else if (currentRewind() && currentRewind().kind !== 'forward' && !currentRewind().checkpoint) text = [icon('undo-2', 14, 'var(--warn)'), h('span', null,
       `Selective rollback · undid ${currentRewind().steps.map(n => '#' + pad(n)).join(', ')} · other steps still in effect`)];
-    else if (currentRewind() && currentRewind().kind !== 'forward' && S.data.position && S.data.position.seq !== now + 1) text = [icon('history', 14, 'var(--warn)'), h('span', null,
+    else if (currentRewind() && currentRewind().kind !== 'forward' && S.data.position && (S.data.position.seq !== now + 1 || currentRewind().checkpoint)) text = [icon('history', 14, 'var(--warn)'), h('span', null,
       `Rewound to ${currentRewind().checkpoint || 'a checkpoint'} · ` + (S.data.position.seq ? `at step ${S.data.position.seq} · ${S.data.position.title}` : 'at the start'))];
     else if (S.data.recovering) text = [icon('loader-circle', 14, 'var(--info)'), h('span', null, 'Rolling back…')];
     else if (at) { text = [icon('circle-check', 14, 'var(--ok)'), h('span', null, `Step ${now + 1} · ${at.title || at.description}`)]; text.simDefault = true; }

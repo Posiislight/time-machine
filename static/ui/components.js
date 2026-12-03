@@ -226,8 +226,8 @@ function whereText(effects, here, rewind) {
   if (!effects.length) return 'Nothing has happened yet.';
   const back = rewind ? `${rewindText(rewind)}${rewind.time ? ' at ' + hhmm(rewind.time) : ''} · ` : '';
   if (here < 0) return back + 'You are at the start: no step is in effect.';
-  const e = effects[here], later = effects.length - 1 - here;
-  return back + `You are at step #${two(here + 1)}: ${e.title || e.description}` + (later > 0 ? ` · ${later} later step${later === 1 ? '' : 's'} not in effect (undone)` : '');
+  const e = effects[here], undone = effects.filter(x => x.status === 'undone').length;   // restore calls are not undone steps
+  return back + `You are at step #${two(here + 1)}: ${e.title || e.description}` + (undone > 0 ? ` · ${undone} step${undone === 1 ? '' : 's'} not in effect (undone)` : '');
 }
 
 /** A curved arrow below the main line: back from where a rollback started to the point it went back to, or forward from
