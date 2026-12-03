@@ -234,6 +234,7 @@ button.link:hover { text-decoration: underline; }
 .agent-state > svg { flex: none; }
 .ws-toolbar > :first-child { flex: none; }
 .ws-toolbar .ctl { flex: none; }
+.ws-toolbar > .ws-status { flex: 1 1 auto; min-width: 0; margin-left: 16px; }
 .agent-state .mono { font-size: 11px; color: var(--tx-3); }
 .tb-sep { width: 1px; height: 18px; background: var(--line); }
 .ctl { display: flex; gap: 4px; }
