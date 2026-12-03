@@ -469,7 +469,8 @@ class AutoRun:
             self.chat.add(sid, 'agent', explanation[:3900])
         summary = self._observed_summary(sid, run)
         self.chat.add(sid, 'system', summary[:3900])
-        self._end(sid, 'completed', 'The agent reports the task finished. ' + summary[:600])
+        answer = (' Its answer: ' + explanation[:400]) if explanation else ''
+        self._end(sid, 'completed', 'The agent reports the task finished.' + answer + ' ' + summary[:600])
 
     def _observed_summary(self, sid, run):
         ids = set(run['effects'])
@@ -509,7 +510,9 @@ class AutoRun:
                 self._ask(sid, explanation or 'a step that types sensitive details', action,
                           'it types what looks like a password or card number; please type it yourself', approvable=False)
                 return False
-            if looks_risky(explanation) or risky_label(label) or looks_risky(typed):
+            # Only a step that can submit something (click, Enter, typed newline, opening a URL) is judged by what it is for:
+            # "scroll down to find the Place order button" cannot place an order; the click on it is stopped.
+            if (may_change(action) and (looks_risky(explanation) or risky_label(label))) or looks_risky(typed):
                 self._ask(sid, explanation or 'a step that may change something that cannot be undone', action,
                           'it may pay, order, send, delete or sign in', category=risk_category(' '.join(x for x in (words, typed or '') if x)))
                 self._remember(run, reply)
@@ -520,7 +523,7 @@ class AutoRun:
             repeat = run['irreversible_labels'].get(self._label_key(explanation, label))
             if repeat and may_change(action):
                 self._ask(sid, explanation, action, f'the same step earlier caused something that cannot be undone ({repeat[:120]})',
-                          category='send')
+                          category='update' if self._probe_for(run) else 'send')   # with a probe, what it changes is observed, not assumed
                 self._remember(run, reply)
                 return False
         reason = self._halt(sid)   # the person may have stopped it while the model was thinking
