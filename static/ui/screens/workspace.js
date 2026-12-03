@@ -206,8 +206,10 @@ export async function workspaceScreen({ params, query }) {
     else if (S.auto.state === 'interrupted') text = [icon('circle-alert', 14, 'var(--bad)'), h('span', null, 'Agent interrupted: the server restarted during the run. Nothing is running now.')];
     else if (['completed', 'finished'].includes(S.auto.state) || (S.auto.done && !S.auto.state)) text = [icon('circle-check', 14, 'var(--ok)'), h('span', null, 'Agent finished' + (S.auto.reason ? ': ' + S.auto.reason : ''))];
     else if (S.auto.reason && effects().length) text = [icon('circle-alert', 14, 'var(--warn)'), h('span', null, 'Agent ended: ' + S.auto.reason)];
-    const noControl = sim ? 'Simulated session: there is no agent to pause or stop' : null;
-    mount(stateSlot, h('div', { class: 'agent-state' }, text),
+    const ended = ['finished', 'incomplete', 'stopped', 'failed', 'interrupted'].includes(S.data.status) && !running && c.state !== 'paused';
+    const noControl = sim ? 'Simulated session: there is no agent to pause or stop' : ended ? 'The agent run has ended: there is nothing to pause or stop' : null;
+    const full = text ? text.map(n => n && n.textContent || '').join(' ').trim() : '';
+    mount(stateSlot, h('div', { class: 'agent-state', title: full || null }, text),
       h('span', { class: 'tb-sep' }),
       h('div', { class: 'ctl' },
         button(running ? 'Pause' : 'Resume', { size: 'sm', icon: running ? 'pause' : 'play', disabled: !!noControl, title: noControl, onClick: () => control(running ? 'pause' : 'resume') }),
