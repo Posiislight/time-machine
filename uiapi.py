@@ -140,7 +140,7 @@ def action_phrase(effect):
     kind = args.get('action') or str(effect.get('tool') or '').rsplit('.', 1)[-1]
     if kind in ACTION_VERBS:
         target = args.get('text') if kind in ('type', 'key') else args.get('label') or args.get('target') or args.get('url')
-        return ACTION_VERBS[kind] + (f' “{_clip(target, 40)}”' if target else '')
+        return ACTION_VERBS[kind] + (f' “{_clip(target, 40)}”' if target else ' a key' if kind == 'key' else '')
     found = _SAYS.search(str(effect.get('detail') or ''))
     if not found:
         return None
