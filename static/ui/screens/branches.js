@@ -111,7 +111,7 @@ export async function branchesScreen({ params, query }) {
       svg.appendChild(text(hereX, 65, label, 'tl-inv', 'middle'));
     }
     const where = h('div', { class: 'tl-where' }, !list.length ? 'Nothing has happened yet.' : here < 0 ? 'You are at the start: no step is in effect.'
-      : `You are at step #${pad(here + 1)}: ${list[here].title || list[here].description}` + (here < list.length - 1 ? ` · ${list.length - 1 - here} later step${list.length - 1 - here === 1 ? '' : 's'} not in effect (undone)` : ''));
+      : `You are at step #${pad(here + 1)}: ${list[here].title || list[here].description}` + ((n => n ? ` · ${n} step${n === 1 ? '' : 's'} not in effect (undone)` : '')(list.filter(x => x.status === 'undone').length)));
     const cp = mark(), at = cp && effectAt(cp.position);
     const tip = cp && at ? h('div', { class: 'br-tip' }, h('div', null, h('span', { class: 'ckpt-diamond' }), h('strong', null, 'Branch point · C' + cp.ordinal)),
       h('span', { class: 'muted' }, `After #${pad(cp.position)}${at.time ? ' · ' + at.time : ''} · ${at.tool}`), h('span', { class: 'muted' }, at.description)) : null;
