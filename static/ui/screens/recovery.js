@@ -132,7 +132,7 @@ export async function recoveryScreen({ params, query }) {
       ...(tone === 'ok' || accepted ? [
         branchName ? button('Continue on ' + branchName, { icon: 'git-branch', disabled: S.busy, onClick: () => resume(branchName) }) : null,
         button('Resume agent on main', { kind: 'primary', icon: 'play', disabled: S.busy, onClick: () => resume(null) })] : []));
-    const rows = h('div', { class: 'evat' }, h('div', { class: 'evat-head' }, h('span', null, 'Field'), h('span', null, 'Expected · ' + rep.target), h('span', null, rep.simulated ? 'Actual · simulated' : 'Actual · read back now'), h('span', null, 'Source'), h('span', null, 'Result')),
+    const rows = h('div', { class: 'evat' }, h('div', { class: 'evat-head' }, h('span', null, 'Field'), h('span', null, 'Expected · ' + rep.target), h('span', null, rep.simulated ? 'Actual · simulated' : 'Actual · read back after each restore'), h('span', null, 'Source'), h('span', null, 'Result')),
       rep.rows.map(r => { const [t, g, base] = RESULT[r.result]; const label = rep.simulated && r.result !== 'unverified' ? 'Sim. ' + base.toLowerCase() : base; return h('div', { class: 'evat-row' }, h('span', null, r.field), h('span', { class: 'mono' }, String(r.expected ?? '—')),
         h('span', { class: ['mono', r.result !== 'match' && 'tone-' + t, r.result !== 'match' && 'tinted'] }, String(r.actual ?? '—')), h('span', { class: 'mono faint' }, r.source),
         h('span', { class: 'res tone-' + t }, icon(g, 13), label)); }));
