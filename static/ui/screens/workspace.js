@@ -201,6 +201,7 @@ export async function workspaceScreen({ params, query }) {
     const running = c.state === 'running';
     const sim = demo();
     if (sim) { if (!text || text.simDefault) text = [icon('film', 14, 'var(--warn)'), h('span', null, `Simulated · ${effects().length} scripted steps · no agent is running`)]; }
+    else if (text && !text.simDefault) { /* a recovery, review or rewind state above says more than the agent run */ }
     else if (running && S.auto.running) text = [icon('loader-circle', 14, 'var(--info)'), h('span', null, 'Agent is working, step ' + (S.auto.steps + 1))];
     else if (S.suggestion) text = [icon('octagon-pause', 14, 'var(--warn)'), h('span', null, 'Agent stopped · waiting for your approval')];
     else if (S.auto.state === 'interrupted') text = [icon('circle-alert', 14, 'var(--bad)'), h('span', null, 'Agent interrupted: the server restarted during the run. Nothing is running now.')];

@@ -67,6 +67,59 @@ class OutcomeBannerTests(Base):
         self.assertIn('Paper qty is back to 10', text)
 
 
+class RealRewindRecordTests(Base):
+    """Shaped like the real S1 rewind: the executor records its own inverse calls as effects (channel 'recovery'), and
+    the report is opened later, after a restart, with no recovery job in memory."""
+
+    def setUp(self):
+        super().setUp()
+        s, sid = self.sessions, self.sessions.create('Live', {})
+        self.sid = sid
+        s.record(sid, 'session_autorun_started', {})
+        cp = s.checkpoint(sid, 'Before the task')
+        self.cp = cp if isinstance(cp, str) else cp['id']
+        changes = []
+        for i, (key, was, now) in enumerate((('store:cart:item:pens:qty', 5, 12), ('store:cart:address', 'HQ', 'Warehouse B'))):
+            eid = s.effect(sid, f'a{i}', 'change', 'completed', f'so I click Update {i}', probe={'source': 'store'}, before={key: was},
+                           inverse='restore', meta={'channel': 'autorun', 'tool': 'computer.left_click'})
+            s.observe(sid, eid, {key: now}, {key: 'state'}, 'restore')
+            changes.append(eid)
+        s.effect(sid, 'a1:appended', 'message', 'completed', 'Set address: side effect seen (1 new entry): Email to procurement@acme.example',
+                 meta={'channel': 'autorun', 'category': 'send'})
+        s.record(sid, 'session_autorun_ended', {'state': 'completed', 'reason': 'done'})
+        s.record(sid, 'recovery_started', {'total': 2, 'checkpoint': self.cp})
+        steps = []
+        for n, eid in enumerate(reversed(changes)):
+            s.effect(sid, f'r{n}', 'change', 'completed', 'restore on store.test', meta={'channel': 'recovery', 'tool': 'restore'})
+            s.mark_undone(sid, eid, 'Confirmed by Northwind Supply: 1 of 1 values match')
+            s.record(sid, 'recovery_step', {'step': f'{eid}:{n}', 'effect': eid, 'state': 'Confirmed restored', 'seconds': 1})
+            steps.append([f'{eid}:{n}', 'Confirmed restored'])
+        s.record(sid, 'recovery_run', {'state': 'Partially restored', 'steps': steps, 'remaining': [], 'held_back': []})
+        s.record(sid, 'rewound', {'checkpoint': self.cp})
+
+    def test_the_recoverys_own_calls_are_recovery_steps_not_irreversible_agent_actions(self):
+        rows = self.ui.session(self.sid)['effects']
+        own = [r for r in rows if r['title'].startswith('Recovery step')]
+        self.assertEqual(len(own), 2)
+        self.assertEqual({r['reversibility'] for r in own}, {'recovery'})
+
+    def test_one_checkpoint_rewind_is_one_move_on_the_timeline(self):
+        rewinds = self.ui.session(self.sid)['rewinds']
+        self.assertEqual(len(rewinds), 1, rewinds)
+        self.assertEqual(rewinds[0]['checkpoint_id'], self.cp)
+        self.assertEqual(len(rewinds[0]['steps']), 2)
+
+    def test_a_report_opened_later_names_the_checkpoint_and_the_kept_email(self):
+        report = self.ui.recovery_result(self.sid)['report']
+        self.assertTrue(report['only_kept'])
+        self.assertEqual(report['headline'], 'Restored to C1, except 1 irreversible action that stays')
+        self.assertIn('Email to procurement', report['kept'][0]['detail'])
+
+    def test_partial_only_because_of_the_kept_email_does_not_ask_for_review(self):
+        status = next(r for r in self.ui.sessions()['sessions'] if r['id'] == self.sid)['status']
+        self.assertNotEqual(status, 'awaiting review')
+
+
 class StatusTests(Base):
     def live(self):
         sid = self.sessions.create('Live', {})
