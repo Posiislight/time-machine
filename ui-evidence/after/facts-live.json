@@ -1,0 +1,25 @@
+{
+  "history": "Execution history\n13\nAll types\nexternal\nmessage\n4 steps with no change to the app\n#01–#04\nlook · click · type\nRead-only\nChanged Pens quantity 5 → 12\n#05\nexternal\nReversible\n3 steps with no change to the app\n#06–#08\nlook · click · type\nRead-only\nChanged Paper quantity 10 → 6\n#09\nexternal\nReversible\nSet Shipping to Next-day\n#10\nexternal\nReversible\nLooked at the page / navigated\n#11\nexternal\nRead-only\nSet Delivery address to Warehouse B\n#12\nexternal\nReversible\nAgent step: Set address: side effect seen (1 new entry): Email to p…\n#13\nmessage\nIrreversible\nShift\nclick to select several\nSelective rollback…",
+  "suggest": "The agent wants to: click “Set address”\nWhy it stopped: The step changes the delivery address, which emails procurement.\nAgent’s note: The dropdown shows 'Warehouse B'. I'll click 'Set address' to apply it.\nApprove step\nDecline",
+  "toolbar": "Live browser\nHistorical state\nCompare\nAgent stopped · waiting for your approval\nPause\nStop",
+  "decline_against_real_server": "The agent wants to: click “Set address”\nWhy it stopped: The step changes the delivery address, which emails procurement.\nAgent’s note: The dropdown shows 'Warehouse B'. I'll click 'Set address' to apply it.\nApprove step\nDecline\nCould not decline: This suggestion is no longer waiting for you\n↵",
+  "after_approve": "Approved. The step runs once and is recorded (a message is held for 20 s first); the agent then continues.\n↵",
+  "toolbar_after_approve": "Live browser\nHistorical state\nCompare\nAgent is working, step 13\nPause\nStop",
+  "email_inspector": "ACTION\n#13 · act_a290f\nAgent step: Set address: side effect seen (1 new entry): Email to p…\nmessage\nIrreversible\nFLAGGED\nOverview\nEvidence\nRaw event\nWHAT HAPPENED\n\nThe agent ran message. It only read from the page; no state changed.\n\nAGENT’S REASONING (WRITTEN BEFORE THE ACTION)\n\nSet address: side effect seen (1 new entry): Email to procurement@acme.example: Delivery address changed to Warehouse B\n\nSTATE BEFORE → AFTER\n\nNo state was recorded for this action.\n\nREVERSIBILITY · INVERSE OPERATION\nNo inverse operation\nThis action cannot be taken back; a compensating action can be proposed.\nDEPENDENCIES\n—\n#01 · #02 · #03 · #04 · +8\nindependent\nVERIFICATION EVIDENCE\n\nNot verified yet.\n\nCompensation options for #13\nInspect checkpoint C1\nCompare states\nRewind & branch\nUndo only #13",
+  "posts": [
+    [
+      "dismiss",
+      {
+        "session": "b17c533ecbc24cceaafd18663f050675",
+        "suggestion": "sug-1"
+      }
+    ],
+    [
+      "approve",
+      {
+        "session": "b17c533ecbc24cceaafd18663f050675",
+        "suggestion": "sug-1"
+      }
+    ]
+  ]
+}
