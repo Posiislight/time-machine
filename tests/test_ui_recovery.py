@@ -128,11 +128,11 @@ class DemoRecoveryTests(Base):
         self.assertEqual([f['seq'] for f in report['failed']], [8])
         self.assertEqual(report['failed'][0]['http'], '409 Conflict')
         self.assertEqual(report['failed'][0]['order'], 3)
-        self.assertEqual(report['operations'], {'done': 2, 'total': 5})
+        self.assertEqual(report['operations'], {'done': 4, 'total': 5})   # like the real executor, independent steps continue
         results = {r['field']: r['result'] for r in report['rows']}
         self.assertEqual(results['Deliver to'], 'mismatch')
         self.assertEqual(results['Shipping'], 'match')
-        self.assertEqual(results['Paper qty'], 'unverified')   # never reached, so never claimed restored
+        self.assertEqual(results['Paper qty'], 'match')   # #07 does not depend on the refused #08
         self.assertEqual({o['key'] for o in report['options']}, {'retry', 'handoff', 'accept'})
         statuses = {e['detail']: e['status'] for e in self.sessions.effects(sid)}
         self.assertEqual(statuses['Proceed to checkout'], 'undone')
@@ -181,8 +181,8 @@ class DemoRecoveryTests(Base):
         done = self.ui.progress(sid)
         self.assertTrue(done['finished'])
         self.assertEqual(done['failed'], 1)
-        self.assertEqual(done['queued'], 0)    # a finished run has nothing waiting: steps it never reached are 'not run'
-        self.assertEqual(done['not_run'], 2)
+        self.assertEqual(done['queued'], 0)    # a finished run has nothing waiting
+        self.assertEqual(done['not_run'], 0)   # independent steps after the refusal still ran
 
     def test_stale_receipt_is_refused(self):
         sid = self.play('workplace')
