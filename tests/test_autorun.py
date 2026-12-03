@@ -124,6 +124,7 @@ class AutoRunTests(unittest.TestCase):
         status = self.go([{'status': 'done', 'explanation': 'Nothing more to do', 'action': None}])
         self.assertEqual((status['done'], status['state'], status['steps'], self.live.actions), (True, 'completed', 0, []))
         self.assertTrue(any(t.startswith('What Time Machine observed') for t in self.texts('system')))
+        self.assertIn('Its answer: Nothing more to do', status['reason'])
 
     def test_null_action_that_still_describes_a_step_is_not_success(self):
         """S2 in the reliability audit: 'To commit this change, click Update quantity' with action null was reported as finished."""
@@ -238,6 +239,17 @@ class AutoRunTests(unittest.TestCase):
                     'Click Update quantity to apply 12 pens; nothing will be submitted for payment',
                     "Select Next-day in the dropdown, without placing an order"):
             self.assertFalse(looks_risky(why), why)
+
+    def test_a_scroll_towards_a_risky_button_is_not_stopped_but_the_click_is(self):
+        scroll = {'explanation': 'Scroll down to find the Place order button', 'action': {'action': 'scroll', 'scroll_direction': 'down'}}
+        status = self.go([scroll, click('Click Place order', x=4)])
+        self.assertEqual([a['action'] for a in self.live.actions], ['scroll'])
+        self.assertEqual(status['state'], 'awaiting_approval')
+        self.assertIn('Place order', status['suggestion']['explanation'])
+
+    def test_typed_secrets_are_stopped_whatever_the_action(self):
+        status = self.go([{'explanation': 'Type it', 'action': {'action': 'type', 'text': '4242 4242 4242 4242'}}])
+        self.assertEqual((self.live.actions, status['suggestion']['approvable']), ([], False))
 
     def test_the_clicked_label_is_checked_whatever_the_prose_says(self):
         self.assertTrue(risky_label('Place order'))

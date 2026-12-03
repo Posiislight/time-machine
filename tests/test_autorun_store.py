@@ -160,6 +160,12 @@ class AutoRunStoreTests(unittest.TestCase):
         self.assertEqual(status['state'], 'awaiting_approval')
         self.assertIn('cannot be undone', status['suggestion']['why'])
         self.assertEqual(len(self.fake.outbox), 1)   # the second email was not sent
+        self.run.approve(self.sid, status['suggestion']['id'])
+        self.run.wait(self.sid)
+        self.assertEqual(len(self.fake.outbox), 2)   # approved: sent once, no more
+        approved = [e for e in self.effects() if not e['operation_key'].endswith(':appended')][-1]
+        self.assertEqual((approved['category'], undo.classify(approved)), ('update', 'reversible'))   # the address change stays undoable
+        self.assertEqual(sum(1 for e in self.effects() if e['kind'] == 'message'), 2)
 
     def test_order_placed_after_approval_is_kept_as_a_payment(self):
         def act(action):
