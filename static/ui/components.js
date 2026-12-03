@@ -26,7 +26,7 @@ const REVERSIBILITY = {
   reversible: ['ok', 'rotate-ccw', 'Reversible'], conditional: ['warn', 'triangle-alert', 'Conditional'],
   'read-only': ['neutral', 'eye', 'Read-only'], irreversible: ['bad', 'lock', 'Irreversible'],
   selective: ['info', 'rotate-ccw', 'Selective'], compensable: ['warn', 'repeat', 'Compensable'],
-  unresolved: ['warn', 'circle-help', 'Unresolved'], unobserved: ['warn', 'circle-help', 'Outcome not observed'],
+  unresolved: ['warn', 'circle-help', 'Unresolved'], unobserved: ['warn', 'circle-help', 'Outcome not observed'], recovery: ['info', 'undo-2', 'Recovery step'],
 };
 export function reversibility(kind) {
   const [t, glyph, label] = REVERSIBILITY[String(kind || '').toLowerCase()] || ['neutral', 'circle-help', String(kind || 'Unknown')];

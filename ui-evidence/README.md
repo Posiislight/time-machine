@@ -14,7 +14,9 @@ The screenshots in `after/` come from a throwaway merge of three branches: `fix/
 | `0e866e2` | ui: steps that were never checked read "Outcome not observed" instead of "Irreversible" |
 | `bacb1dd` | `scripts/founder_demo.py`: checks keys, resets the store, makes a clean data folder, takes independent store snapshots and diffs them |
 | `df08717` | simulator: keeps going after a refused step, as the real executor does, and holds back only the steps that depend on it |
-| (this commit) | `ui-evidence/`: capture scripts, before and after screenshots, facts files, this document |
+| `2a28b36` | `ui-evidence/`: capture scripts, before and after screenshots, facts files, this document |
+| `9070bb6` | live `computer.*` steps are titled by the change the store read showed, or by the recorded click — not by the model's sentence (found on real runs) |
+| next three | ended live runs disable Pause/Stop with a reason; the long toolbar status clips to one line; an empty preview no longer prints "null" |
 
 ## Test evidence
 
@@ -43,6 +45,21 @@ The screenshots in `after/` come from a throwaway merge of three branches: `fix/
 
 **Caveats on L01–L05.** The session is a UI test fixture written by `seed_ui_fixture.py`. Its title starts with "[UI test fixture]". No Maritime computer ran it. The held step is injected by intercepting `GET /api/ui/autorun/status`. Because of that, the toolbar says "waiting for your approval" while the status pill, which is computed on the server where nothing is running, says INTERRUPTED. That mismatch comes from the interception, not from the product. Decline was sent to the real server. Approve was intercepted.
 
+## Real Maritime runs (read-only)
+
+The live agent ran five real S1 runs. Each used a real Maritime computer, the `z-ai/glm-5.3-flash` model and an isolated Northwind store reached through a tunnel. All five made the 4/4 requested cart changes. Each produced one procurement email, recorded as irreversible. None placed an order or a payment.
+`real/` holds screenshots of run r5 (`1860fc32…`). They were taken from a **sqlite backup copy** of that data, on a server started with no Maritime, OpenRouter or store keys. Nothing in these screenshots touched the computer or the store.
+
+| Shot | Shows |
+|---|---|
+| R01 | sessions list: five runs marked "finished" and "Real session" |
+| R02 | 19 real steps. Three groups of no-change steps are collapsed. Four rows show the observed cart changes (Pens 5 → 12, Paper 10 → 6, Shipping → Next-day, Address → Warehouse B), and the email row is **Irreversible**. Pause/Stop are disabled because the run ended. |
+| R03 | step #06 inspector: the before and after values read from the store; the model's sentence is under "Agent's reasoning (not verified)" |
+| R04 | the email: "An earlier step caused this … ", no inverse operation, compensation options only |
+| R05 | recovery preview to "Before the task". **Not representative.** My offline copy has no store connector, so it says the four changes "cannot be undone automatically". It is honest about that, but on the real server the same four steps can be restored. The live agent will run the real rewind on r5; that report replaces R05. |
+
+Running the UI against real data exposed problems that the fixtures did not, and they are fixed above. Raw reasoning was being used as step titles on `computer.*` steps. Pause/Stop stayed enabled after a run had finished. A long toolbar status covered the tabs.
+
 ## What is still simulated (and labelled so)
 
 - All four demo scenarios (`shopping`, `workplace`, `irreversible`, `conflict`). They are hand-written fixtures in `demo/scenarios.json`, run by `demo.Recovery`. Every check they produce is stored with tier `simulated` and shown as "Sim. match" / "Simulated: …". No website, API or account is contacted.
@@ -51,7 +68,7 @@ The screenshots in `after/` come from a throwaway merge of three branches: `fix/
 
 ## Remaining limitations
 
-1. **No real Maritime run is in this evidence.** I did not start a live agent or touch the live store. The real-session part of the demo has to be run live (script below). The UI is ready for it: Start live task, grouping, side-effect rows and approvals all work against the merged backend.
+1. **Real recovery not yet captured.** The real runs are in `real/` (read-only). No rewind has been run on a real session yet. The live agent will run one on r5. Until then, the restore step of the demo has only been run against the simulated scenarios.
 2. The demo scenarios still run on Time Machine's own simulator, not the real executor. Parity was improved: the simulator now continues past a refused step and holds back only the steps that depend on it.
 3. The approve and decline UI has only been checked against an intercepted held step. No real held step has been tested yet.
 4. "Outcome not observed" needs the `unobserved` class from `undo.py`, which is on `fix/recovery-correctness`. Until that branch is merged, unprobed steps fall back to the UI-side check.

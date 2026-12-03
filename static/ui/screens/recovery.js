@@ -33,7 +33,7 @@ export async function recoveryScreen({ params, query }) {
     const [session, progress, result, audit] = await Promise.all([get('/api/ui/session', { id }), get('/api/ui/progress', { id }), get('/api/ui/recovery/result', { id }), get('/api/ui/audit', { id })]);
     S.session = session; S.progress = progress; S.result = result; S.audit = audit.events;
     // a run opened from the preview shows only that run: never the result of an earlier one
-    const mine = !query.run || result.run_id === query.run;
+    const mine = !query.run || result.run_id === query.run || (!result.running && !!result.report && result.report.run === query.run);
     if (!mine) S.mode = result.running ? 'progress' : 'none';
     else if (result.error && !result.running) S.mode = 'error';
     else S.mode = result.running || (progress.steps.length && !progress.finished && !result.report) ? 'progress' : result.report ? 'report' : 'none';

@@ -119,6 +119,11 @@ def _clip(text, n=64):
     return text if len(text) <= n else text[:n - 1].rstrip(' ,;:') + '…'
 
 
+def _agent_steps_end(state):
+    """Index just past the agent's own steps: the recovery's inverse calls are recorded after them."""
+    return next((i for i, e in enumerate(state['effects']) if e.get('channel') == 'recovery'), len(state['effects']))
+
+
 def _self_described(effect):
     """MCP tools and recorded demos describe themselves. The live agent's computer.* steps do not: their detail is the model's text."""
     return bool(effect.get('tool')) and not str(effect['tool']).startswith('computer.')
@@ -153,6 +158,8 @@ _SIDE_EFFECT = re.compile(r'side effect seen \(\d+ new entr(?:y|ies)\):\s*(.+)$'
 
 def effect_title(effect):
     """Short title from what the step actually did; the agent's own text (written before the action) stays secondary."""
+    if effect.get('channel') == 'recovery':   # an inverse call Time Machine made while restoring, not an agent action
+        return 'Recovery step: ' + _clip(effect.get('detail') or effect.get('tool') or 'restore', 64)
     seen = _SIDE_EFFECT.search(str(effect.get('detail') or ''))
     if seen:   # a side effect the probe observed (the address-change email): say what left, not who caused it
         return 'Side effect: ' + _clip(seen.group(1), 72)
@@ -172,6 +179,8 @@ def effect_title(effect):
 def ui_kind(effect):
     """Reversibility as the dashboard shows it. A completed step on a site with no probe ('unknown', nothing read before or
     after) is not known to be irreversible; its outcome was simply never observed."""
+    if effect.get('channel') == 'recovery':
+        return 'recovery'
     kind = undo_rules.classify(effect)
     if (kind == 'irreversible' and effect.get('category') == 'unknown' and not effect.get('probe') and effect['status'] == 'completed'
             and effect['kind'] not in ('message', 'payment')):
@@ -241,7 +250,10 @@ class UiApi:
         if self._recovering(events) or self._recovering(events, 'forward'):
             return 'recovering'
         runs = [e for e in events if e['kind'] == 'recovery_run']
-        if runs and _detail(runs[-1]).get('state') in REVIEW_STATES and not any(e['kind'] == 'discrepancy_accepted' and e['seq'] > runs[-1]['seq'] for e in events):
+        last = _detail(runs[-1]) if runs else {}
+        only_kept = (last.get('state') == 'Partially restored' and not last.get('remaining') and not last.get('held_back')
+                     and all(st in RESTORED for _, st in last.get('steps') or [('', '')]))   # partial only because irreversible steps stay
+        if runs and last.get('state') in REVIEW_STATES and not only_kept and not any(e['kind'] == 'discrepancy_accepted' and e['seq'] > runs[-1]['seq'] for e in events):
             return 'awaiting review'
         if control['state'] == 'stopped':
             return 'stopped'
@@ -400,6 +412,7 @@ class UiApi:
         positions = {m['id']: m['position'] for m in marks}
         ordinal = {m['id']: m['ordinal'] for m in marks}
         gone, seen, groups, group, target = set(), 0, [], None, None
+        own = {e['id'] for e in effects if e.get('channel') == 'recovery'}   # the recovery's own inverse calls
 
         def at():   # last step in effect among the actions recorded so far
             return max((i for i in range(min(seen, len(effects))) if effects[i]['id'] not in gone and effects[i]['id'] not in failed), default=-1)
@@ -407,7 +420,9 @@ class UiApi:
         for e in state['events']:
             kind = e['kind']
             detail = _detail(e) if kind in ('recovery_started', 'forward_started', 'rewound', 'undone', 'redone') else {}
-            if kind == 'external_action':
+            if kind == 'external_action' and _detail(e).get('id') in own:
+                seen += 1
+            elif kind == 'external_action':
                 seen, group, target = seen + 1, None, None
                 for g in groups:
                     g['current'] = False
@@ -804,7 +819,8 @@ class UiApi:
             source = 'SIM' if simulated else TIER_LABEL.get((check or {}).get('tier'), '—')
             if detail:
                 for item in detail:
-                    rows.append({'field': _name(item.get('key')), 'expected': item.get('expected'), 'actual': item.get('actual'), 'source': source,
+                    derived = (eff.get('changed') or {}).get(item.get('key')) == 'derived'
+                    rows.append({'field': _name(item.get('key')) + (f" (after #{numbers.get(d['effect']):02d})" if derived and numbers.get(d['effect']) else ''), 'expected': item.get('expected'), 'actual': item.get('actual'), 'source': source,
                                  'result': 'match' if item.get('ok') else 'mismatch', 'seq': numbers.get(d['effect']), 'step': step_id})
             elif d['state'] not in RESTORED:
                 rows += [{'field': _name(k), 'expected': (eff.get('before') or {}).get(k), 'actual': 'unreadable', 'source': source,
@@ -833,6 +849,10 @@ class UiApi:
                            'http': sim.get('http'), 'request': sim.get('request'), 'response': sim.get('response')})
         succeeded = len([1 for _, d in done if d['state'] in RESTORED])
         args = (job or {}).get('args') or {}
+        if not args.get('checkpoint') and not args.get('effects'):
+            rewound = next((_detail(e) for e in events[start:] if e['kind'] == 'rewound'), {})
+            if _detail(began).get('checkpoint') or rewound.get('checkpoint'):
+                args = {**args, 'checkpoint': _detail(began).get('checkpoint') or rewound.get('checkpoint')}
         marks = self.rt['branches'].checkpoints(sid)
         mark = next((m for m in marks if m['id'] == args.get('checkpoint')), None)
         target = f"C{mark['ordinal']}" if mark else ('the selected actions' if args.get('effects') else 'the earlier state')
@@ -846,6 +866,11 @@ class UiApi:
         kept = [{'detail': effect_title(by_id[k['effect']]) if k.get('effect') in by_id else k['detail'], 'state': k['state'],
                  'icon': 'mail' if (by_id.get(k.get('effect')) or {}).get('kind') == 'message' or (by_id.get(k.get('effect')) or {}).get('category') == 'send'
                  else 'credit-card' if (by_id.get(k.get('effect')) or {}).get('category') == 'financial' else 'lock'} for k in result.get('kept', [])]
+        if not kept and mark and job is None:   # no job in memory: the irreversible steps after the checkpoint that are still in effect
+            after = state['effects'][mark['position']:_agent_steps_end(state)]
+            kept = [{'detail': effect_title(e), 'state': 'Irreversible',
+                     'icon': 'mail' if e['kind'] == 'message' or e.get('category') == 'send' else 'credit-card' if e.get('category') == 'financial' else 'lock'}
+                    for e in after if e['status'] == 'completed' and ui_kind(e) == 'irreversible']
         ok = run['state'] in RESTORED
         # every step that could run was restored and checked; the run is only 'partial' because irreversible actions stay
         only_kept = (not ok and not failed and not run.get('remaining') and not tally['mismatch'] and not tally['unverified'] and bool(done)
@@ -855,7 +880,7 @@ class UiApi:
         return {'state': run['state'], 'tone': 'ok' if ok or only_kept else 'bad' if run['state'] == 'Failed' else 'warn', 'simulated': simulated,
                 'only_kept': only_kept,
                 'headline': (f'{verb} {target} — ' + ('simulated checks match' if simulated else 'verified')) if ok and not tally['mismatch'] and not tally['unverified']
-                else (f'{verb} {target}, except {len(kept)} irreversible action' + ('s' if len(kept) != 1 else '') + ' that stay') if only_kept
+                else (f'{verb} {target} — verified' if not kept else f'{verb} {target}, except {len(kept)} irreversible action' + (' that stays' if len(kept) == 1 else 's that stay')) if only_kept
                 else f'Partially restored — needs attention' if run['state'] == 'Partially restored'
                 else 'Recovery failed' if run['state'] == 'Failed' else 'Recovery needs review',
                 'target': target, 'counts': tally, 'checks': len(rows), 'operations': {'done': succeeded, 'total': len(done) + len(run.get('remaining', []))},
