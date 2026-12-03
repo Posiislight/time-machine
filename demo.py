@@ -145,9 +145,15 @@ class Recovery:
             raise ValueError('Session changed. Review a fresh recovery plan.')
         if plan['blocked']:
             raise ValueError('Recovery blocked. ' + ' '.join(plan['reasons']))
-        results, interrupted = [], None
+        results, interrupted, held, holds = [], None, [], set()
+        edges = undo.edges(self.sessions.effects(sid))
         self.sessions.record(sid, 'recovery_started', {'total': len(plan['steps']), 'checkpoint': checkpoint, 'demo': True})
         for step in plan['steps']:
+            if step['effect'] in holds:   # a later step that depends on this one stays in effect: undoing it would leave the app inconsistent
+                held.append({'step': step['id'], 'effect': step['effect'], 'detail': step['detail'],
+                             'reason': 'Left in place: a later step that depends on it could not be undone'})
+                self.sessions.record(sid, 'recovery_step', {'step': step['id'], 'effect': step['effect'], 'state': 'held_back', 'seconds': 0})
+                continue
             if self.control and self.control.get(sid)['abort']:
                 interrupted = 'aborted'
                 self.control.flag(sid, 'abort', False)
@@ -161,22 +167,32 @@ class Recovery:
                                                         'seconds': round(time.monotonic() - began, 2)})
             results.append({'step': step['id'], 'effect': step['effect'], 'detail': step['detail'], 'source': step['source'],
                             'state': state, 'evidence': evidence})
-            if state not in outcomes.RESTORED:
-                break
+            if state not in outcomes.RESTORED:   # like the real executor: keep going with steps that do not depend on this one
+                holds |= self._ancestors(edges, step['effect'])
             if self.control and self.control.get(sid)['pause_after_step'] and len(results) < len(plan['steps']):
                 interrupted = 'paused'
                 self.control.flag(sid, 'pause_after_step', False)
                 self.sessions.record(sid, 'recovery_paused', {'after': step['id']})
                 break
-        remaining = [s['id'] for s in plan['steps'][len(results):]]
-        states = [r['state'] for r in results] + [k['state'] for k in plan['kept']]
-        out = {'steps': results, 'kept': plan['kept'], 'cancelled': plan['cancel'], 'remaining': remaining,
+        reached = {r['step'] for r in results} | {x['step'] for x in held}
+        remaining = [s['id'] for s in plan['steps'] if s['id'] not in reached] if interrupted else []
+        states = [r['state'] for r in results] + [k['state'] for k in plan['kept']] + [outcomes.UNSUPPORTED for _ in held]
+        out = {'steps': results, 'kept': plan['kept'], 'cancelled': plan['cancel'], 'remaining': remaining, 'held_back': held,
                'state': outcomes.run_state(states, len(remaining)), 'memory_restored': False, 'interrupted': interrupted, 'demo': True}
         self.sessions.record(sid, 'recovery_run', {'state': out['state'], 'steps': [[r['step'], r['state']] for r in results],
-                                                   'remaining': remaining})
+                                                   'remaining': remaining, 'held_back': [x['step'] for x in held]})
         if self.continuation:
             out['continuation'] = self.continuation.publish(sid, out)
         return out
+
+    @staticmethod
+    def _ancestors(edges, effect):
+        """Every earlier effect the given one depends on, directly or through others."""
+        found, frontier = set(), {effect}
+        while frontier:
+            frontier = {earlier for earlier, later in edges if later in frontier} - found
+            found |= frontier
+        return found
 
     def _reverse(self, sid, step):
         effect = next(e for e in self.sessions.effects(sid) if e['id'] == step['effect'])

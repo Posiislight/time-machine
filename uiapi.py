@@ -329,7 +329,7 @@ class UiApi:
                     'significant': significant(e, undo_rules.classify(e)),
                     'time': (e.get('response') or {}).get('demo_time') or '',
                     'flagged': e['status'] in ('not_completed', 'unknown', 'awaiting_approval')
-                    or undo_rules.classify(e) == 'irreversible' or bool((e.get('response') or {}).get('flag'))}
+                    or ui_kind(e) in ('irreversible', 'unobserved') or bool((e.get('response') or {}).get('flag'))}
                    for i, e in enumerate(state['effects'])]
         simulated = demo.is_demo(state['document'])
         return {'id': sid, 'title': state['document']['title'], 'status': self._status(sid, state['events'], simulated), 'host': _host(state['effects']),

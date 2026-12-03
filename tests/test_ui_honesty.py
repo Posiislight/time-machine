@@ -46,6 +46,17 @@ class SimulatedSessionTests(Base):
         self.assertTrue(demo.honest_text('Reversed').startswith('Simulated'))
 
 
+class SimulatorParityTests(Base):
+    def test_a_refused_step_holds_back_only_what_it_depends_on(self):
+        sid = self.play('conflict')
+        out = self.run_recovery(sid, checkpoint=self.checkpoint(sid, 2))
+        statuses = {e['detail']: e['status'] for e in self.sessions.effects(sid)}
+        self.assertEqual(statuses['Set delivery address to Warehouse B'], 'completed')   # refused (scripted 409)
+        self.assertEqual(statuses['Change paper quantity 10 → 100'], 'undone')          # independent, so still undone
+        self.assertEqual(out['result']['remaining'], [])
+        self.assertEqual(out['report']['state'], outcomes.PARTIAL)
+
+
 class OutcomeBannerTests(Base):
     def test_each_field_appears_once_with_its_final_value_and_no_blanks(self):
         sid = self.play('shopping')
