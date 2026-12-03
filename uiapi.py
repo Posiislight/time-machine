@@ -387,7 +387,8 @@ class UiApi:
     def _position(state, marks):
         """Where the world is now: the last action still in effect (undone and failed ones are not), or the checkpoint a rewind went back to."""
         effects = state['effects']
-        last = max((i for i, e in enumerate(effects) if e['status'] not in ('undone', 'not_completed', 'awaiting_approval', 'held')), default=-1)   # a step that never ran is not in effect
+        last = max((i for i, e in enumerate(effects) if e['status'] not in ('undone', 'not_completed', 'awaiting_approval', 'held')
+                    and e.get('channel') != 'recovery'), default=-1)   # a step that never ran is not in effect; restores are not steps
         rewound, mark_id = state.get('parent'), None
         if rewound:
             at = Branches._positions(state['events']).get(rewound)

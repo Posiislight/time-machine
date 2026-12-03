@@ -158,7 +158,10 @@ const X0 = 132, Y_MAIN = 92, Y_HIST = [40, 18], Y_ALT = [150, 168], TRACK_H = 16
 export function nowIndex(effects) {
   const waiting = effects.findIndex(e => ['pending', 'awaiting_approval', 'held', 'unknown'].includes(e.status));
   if (waiting === 0) return 0;
-  return waiting > 0 ? waiting - 1 : Math.max(effects.length - 1, 0);
+  if (waiting > 0) return waiting - 1;
+  let last = effects.length - 1;
+  while (last > 0 && effects[last].reversibility === 'recovery') last--;   // the recovery's own restore calls are not agent steps
+  return Math.max(last, 0);
 }
 
 /**

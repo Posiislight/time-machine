@@ -115,6 +115,11 @@ class RealRewindRecordTests(Base):
         self.assertEqual(report['headline'], 'Restored to C1, except 1 irreversible action that stays')
         self.assertIn('Email to procurement', report['kept'][0]['detail'])
 
+    def test_after_the_rewind_the_position_ignores_the_recoverys_own_calls(self):
+        position = self.ui.session(self.sid)['position']
+        self.assertEqual(position['seq'], 3)   # the kept email is the last step still in effect
+        self.assertTrue(position['title'].startswith('Side effect'))
+
     def test_partial_only_because_of_the_kept_email_does_not_ask_for_review(self):
         status = next(r for r in self.ui.sessions()['sessions'] if r['id'] == self.sid)['status']
         self.assertNotEqual(status, 'awaiting review')
