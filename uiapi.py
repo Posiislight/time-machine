@@ -987,6 +987,9 @@ class UiApi:
     def autorun_approve(self, sid, suggestion):
         return self.auto.approve(sid, suggestion)
 
+    def autorun_handback(self, sid):
+        return self.auto.handback(sid)
+
     def autorun_dismiss(self, sid, suggestion):
         return self.auto.dismiss(sid, suggestion)
 

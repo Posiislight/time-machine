@@ -371,6 +371,20 @@ export async function workspaceScreen({ params, query }) {
     S.deciding = null; renderChat(); renderToolbar();
   }
 
+  /** The person did the step by hand on the computer: the agent carries on from the current screen. */
+  async function handback() {
+    if (S.deciding) return;
+    S.deciding = 'handback'; S.chatError = null; renderChat();
+    try {
+      S.auto = await post('/api/ui/autorun/handback', { session: id });
+      S.suggestion = null; S.help = null; S.notice = null;
+      await refresh(true);
+    } catch (e) { S.chatError = 'Could not continue: ' + e.message; }
+    S.deciding = null; renderChat(); renderToolbar();
+  }
+  const handbackButton = () => button(S.deciding === 'handback' ? 'Continuing…' : 'I did it, continue', { size: 'sm', disabled: !!S.deciding, onClick: handback,
+    title: 'Use this after doing the step yourself on the computer' });
+
   /** A connected agent's call that waits for a person: exactly what it asks for, and the only place to allow it. */
   async function answer(effect, decision) {
     if (S.answering) return;
@@ -440,14 +454,14 @@ export async function workspaceScreen({ params, query }) {
     mount(chatSlot,
       log.length ? h('div', { class: 'chat-log' }, log.map(m => h('div', { class: 'chat-msg' }, h('span', { class: 'who' }, m.role === 'user' ? 'You' : m.role === 'system' ? 'Time Machine' : 'Agent'), h('span', null, m.text)))) : null,
       S.suggestion ? h('div', { class: 'suggest', role: 'alert' }, icon('octagon-pause', 14, 'var(--warn)'),
-        h('div', { class: 'grow suggest-text' }, h('strong', null, 'The agent wants to: ' + describeAction(S.suggestion.action)),
+        h('div', { class: 'grow suggest-text' }, h('strong', null, S.suggestion.approvable === false ? 'The agent needs you to do this step' : 'The agent wants to: ' + describeAction(S.suggestion.action)),
           S.suggestion.why ? h('span', null, 'Why it stopped: ' + S.suggestion.why) : null,
           S.suggestion.explanation ? h('span', { class: 'muted', title: S.suggestion.explanation }, 'Agent’s note: ' + clip(S.suggestion.explanation, 140)) : null),
-        S.suggestion.approvable === false ? h('span', { class: 'faint', title: S.suggestion.why || '' }, 'Do this step yourself') :
+        S.suggestion.approvable === false ? null :
         button(S.deciding === 'approve' ? 'Approving…' : 'Approve step', { size: 'sm', kind: 'primary', disabled: !!S.deciding, onClick: () => decide('approve'),
           title: 'Runs this one step, records it, then lets the agent continue' }),
-        button(S.deciding === 'dismiss' ? 'Declining…' : 'Decline', { size: 'sm', disabled: !!S.deciding, onClick: () => decide('dismiss'), title: 'Nothing runs; the agent stops' }), computerButton()) : null,
-      help && !S.suggestion ? h('div', { class: 'suggest' }, icon('triangle-alert', 14, 'var(--warn)'), h('span', { class: 'grow' }, help), computerButton()) : null,
+        button(S.deciding === 'dismiss' ? 'Declining…' : 'Decline', { size: 'sm', disabled: !!S.deciding, onClick: () => decide('dismiss'), title: 'Nothing runs; the agent stops' }), computerButton(), S.suggestion.id ? handbackButton() : null) : null,
+      help && !S.suggestion ? h('div', { class: 'suggest' }, icon('triangle-alert', 14, 'var(--warn)'), h('span', { class: 'grow' }, help), computerButton(), S.auto.needs_human ? handbackButton() : null) : null,
       S.notice && !S.suggestion ? h('div', { class: 'chat-notice' }, icon('info', 12), h('span', null, S.notice)) : null,
       S.chatError ? h('div', { class: 'inline-error' }, S.chatError) : null,
       h('div', { class: 'instruct' }, icon('sparkles', 14), input, kbd('↵'), sendButton));

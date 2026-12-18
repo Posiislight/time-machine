@@ -193,6 +193,7 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/ui/autorun/start':lambda:ui.autorun_start(sid,b['task'],b.get('max_steps')),
                         '/api/ui/autorun/stop':lambda:ui.autorun_stop(sid),
                         '/api/ui/autorun/approve':lambda:ui.autorun_approve(sid,b['suggestion']),
+                        '/api/ui/autorun/handback':lambda:ui.autorun_handback(sid),
                         '/api/ui/autorun/dismiss':lambda:ui.autorun_dismiss(sid,b['suggestion']),
                         '/api/ui/branch':lambda:ui.create_branch(sid,b['name'],b['checkpoint'],b.get('prompt',''),b.get('mode','only')),
                         '/api/ui/compensation/propose':lambda:ui.compensation_propose(sid,b['effect'],b['text'],b.get('expected','')),

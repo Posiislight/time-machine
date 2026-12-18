@@ -4,7 +4,7 @@ import time
 import unittest
 
 import autorun
-from autorun import AutoRun, looks_risky, risky_label, target_from
+from autorun import fills_secret, AutoRun, looks_risky, risky_label, target_from
 from chat import Chat
 from control import Control
 from core import Store
@@ -212,10 +212,42 @@ class AutoRunTests(unittest.TestCase):
             self.tearDown()
         self.setUp()
 
-    def test_refuses_secret_task(self):
-        status = self.go([click()], task='Enter my password on the site')
-        self.assertEqual(self.live.actions, [])
-        self.assertTrue(status['reason'].startswith('Needs your approval'))
+    def test_a_task_about_a_password_stops_only_at_the_password_step(self):
+        email = {'explanation': 'Type the email, then the password comes next', 'target': 'Email', 'action': {'action': 'type', 'text': 'sam@example.com'}}
+        secret = {'explanation': 'Fill in the field', 'target': 'Password', 'action': {'action': 'type', 'text': 'hunter2'}}
+        status = self.go([click('Open the account page'), email, secret], task='Open the account page and enter my password hunter2')
+        self.assertEqual([a['action'] for a in self.live.actions], ['left_click', 'type'])
+        self.assertEqual((status['state'], status['steps'], status['suggestion']['approvable']), ('awaiting_approval', 2, False))
+
+    def test_the_secret_itself_is_never_shown_or_kept(self):
+        status = self.go([{'explanation': 'Type hunter2 in the password field', 'action': {'action': 'type', 'text': 'hunter2'}}])
+        self.assertEqual(status['suggestion']['approvable'], False)
+        self.assertNotIn('hunter2', json.dumps([status, self.texts(), [dict(e) for e in self.sessions.state(self.sid)['events']]], default=str))
+
+    def test_typing_into_a_secret_field_is_stopped_whatever_the_text(self):
+        for why, label, kind, text in (('Type it', 'Card number', 'type', 'x'), ('Type hunter2 in the password field', '', 'type', 'hunter2'),
+                                       ('Enter the security code', 'Code', 'type', '123'), ('Press h', 'Password', 'key', 'h')):
+            self.assertTrue(fills_secret({'action': kind, 'text': text}, why, label), why)
+        for why, label, kind, text in (('Type the query', 'Search', 'type', 'password managers'), ('Press Tab to reach the password field', '', 'key', 'Tab'),
+                                       ('Type the name of the gift cards', 'Product', 'type', 'gift cards')):
+            self.assertFalse(fills_secret({'action': kind, 'text': text}, why, label), why)
+
+    def test_handback_continues_without_running_the_step(self):
+        secret = {'explanation': 'Enter the password', 'target': 'Password', 'action': {'action': 'type', 'text': 'hunter2'}}
+        blocked = {'status': 'blocked', 'explanation': 'Solve the captcha', 'action': None}
+        for stop in (secret, blocked):
+            self.tearDown(); self.setUp()
+            run = self.make([click(), stop, click('Open orders', x=3)])
+            run.start(self.sid, 'Open example.com')
+            run.wait(self.sid)
+            self.assertTrue(run.status(self.sid)['needs_human'])
+            run.handback(self.sid)
+            run.wait(self.sid)
+            status = run.status(self.sid)
+            self.assertEqual((status['state'], status['needs_human'], len(self.live.actions)), ('completed', False, 2))
+            self.assertIn('did this step themselves', self.live.tasks[-1])
+            with self.assertRaisesRegex(ValueError, 'not waiting'):
+                run.handback(self.sid)
 
     def test_task_that_forbids_risky_things_is_fine(self):
         status = self.go([click()], task='Open example.com. Do not log in, buy or submit anything.')
@@ -264,7 +296,7 @@ class AutoRunTests(unittest.TestCase):
 
     def test_needs_human_only_when_waiting_on_a_person(self):
         self.assertFalse(self.go([click()])['needs_human'])
-        for script, task in (([click('Pay now')], 'Open example.com'), ([click()], 'Enter my password on the site'),
+        for script, task in (([click('Pay now')], 'Open example.com'), ([click('Click Send')], 'Enter my password on the site'),
                              ([{'status': 'blocked', 'explanation': 'A login page is shown', 'action': None}], 'Open example.com')):
             self.tearDown(); self.setUp()
             self.assertTrue(self.go(script, task=task)['needs_human'], script)

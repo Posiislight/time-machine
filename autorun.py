@@ -33,7 +33,10 @@ RISKY_RANK = classifier.RANK['delete']
 END_STATES = ('completed', 'incomplete', 'stopped', 'failed')
 
 SECRET_TEXT = re.compile(r'passw|passcode|\bcvv\b|\bcvc\b|\bpin\b|(?:\d[ -]?){13,19}', re.I)
-SECRET_TASK = re.compile(r'\b(?:enter|type|fill(?: in)?|input|use)\b[^.]{0,40}\b(?:password|passcode|card|cvv|cvc|payment|iban)', re.I)
+# The field a step types into. Judged per step, never from the task: a task may mention a password long before anyone needs to type it.
+SECRET_FIELD = re.compile(r'pass ?(?:word|code|phrase)|\bcvv\b|\bcvc\b|\bpin\b|\botp\b|\biban\b|\b(?:security|one-time|verification) code\b|'
+                          r'\b(?:card|account|routing) (?:number|details)\b|\b(?:credit|debit|payment) card\b|\b(?:expiry|expiration) date\b', re.I)
+PLAIN_FIELD = re.compile(r'\b(?:user ?name|user id|e-?mail|search|address bar)\b', re.I)
 RISKY_EXPLANATION = re.compile(
     r'\b(?:purchase[sd]?|buy(?:ing)?|checkout|check out|pay(?:ing|ment)?|place (?:the |an? |your )?order|order now|add to cart|'
     r'send(?:ing)?|submit(?:ting)?|delete[sd]?|remove[sd]?|confirm(?:ing)? (?:the )?(?:order|booking|purchase)|book(?:ing)?|'
@@ -60,6 +63,16 @@ DONE_WORDS = ('done', 'finished', 'complete', 'completed')
 
 def looks_secret(text):
     return bool(isinstance(text, str) and SECRET_TEXT.search(text))
+
+
+def fills_secret(action, explanation, label):
+    """This step types into a password, card or code field. A field labelled as a plain one is judged by its label alone."""
+    text = str(action.get('text') or '')
+    if action['action'] != 'type' and not (action['action'] == 'key' and len(text) == 1):
+        return False
+    if SECRET_FIELD.search(label):
+        return True
+    return not PLAIN_FIELD.search(label) and bool(SECRET_FIELD.search(_affirmative(explanation)))
 
 
 def _affirmative(text):
@@ -204,6 +217,26 @@ class AutoRun:
             run['handled'].add(suggestion_id)
         self.sessions.record(sid, 'autorun_dismissed', {'suggestion': suggestion_id})
         self._end(sid, 'stopped', 'You declined the suggested step; nothing was run')
+        return self.status(sid)
+
+    def handback(self, sid):
+        """The person did the step the agent stopped for, by hand on the computer: never run it, and let the agent carry on."""
+        with self._lock:
+            run = self._runs.get(sid)
+            if not run or run['running'] or not (run['state'] == 'awaiting_approval' or run.get('blocked')):
+                raise ValueError('The agent is not waiting for you')
+            if run['computer'] in self.busy(exclude=sid):
+                raise ValueError('Another session’s agent is running on this computer; stop it first')
+            suggestion = run['suggestion'] or {}
+            what = suggestion.get('explanation') or run['reason'] or 'the step that needed a person'
+            if suggestion:
+                run['handled'].add(suggestion['id'])
+            run['history'].append('The person says they did this step themselves: ' + what[:300])
+            run['notes'].append('The person did the step you stopped for. Look at the screen and carry on from there; do not repeat that step.')
+            run.update(running=True, state='running', suggestion=None, reason=None, stop=False, blocked=False)
+        self.sessions.record(sid, 'session_autorun_started', {'task': run['task'][:300], 'target': run['target'], 'run': run['id'], 'after': 'person'})
+        self.chat.add(sid, 'system', 'You did this step yourself, so it is not recorded and cannot be undone here: ' + what[:3700])
+        self._spawn(sid, self._run, sid, False)
         return self.status(sid)
 
     def manual(self, sid, computer, action, description):
@@ -373,9 +406,6 @@ class AutoRun:
         try:
             with self._lock:
                 run = self._runs[sid]
-            if fresh and SECRET_TASK.search(run['task']):
-                return self._ask(sid, 'This task involves entering a password, card or payment details', None,
-                                 'Time Machine never types these; please do that step yourself', approvable=False)
             if fresh and run['target']:
                 self._open_target(sid, run)
             self._loop(sid, run)
@@ -508,9 +538,11 @@ class AutoRun:
         typed = action.get('text') if action['action'] == 'type' else None
         if not approved:
             words = ' '.join(x for x in (explanation, label) if x)
-            if looks_secret(typed):
-                self._ask(sid, explanation or 'a step that types sensitive details', action,
-                          'it types what looks like a password or card number; please type it yourself', approvable=False)
+            if looks_secret(typed) or fills_secret(action, explanation, label):
+                secret = str(action.get('text') or '')   # never shown, logged or kept: the person types it on the computer
+                shown = explanation.replace(secret, '••••') if len(secret) > 2 else explanation
+                self._ask(sid, shown or 'a step that types sensitive details', {**action, 'text': '••••'},
+                          'it enters a password, card or security code; please type it yourself', approvable=False)
                 return False
             # Only a step that can submit something (click, Enter, typed newline, opening a URL) is judged by what it is for:
             # "scroll down to find the Place order button" cannot place an order; the click on it is stopped.
