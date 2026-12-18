@@ -178,6 +178,58 @@ class ScreenServiceTests(unittest.TestCase):
 
 
 class ReuseTests(unittest.TestCase):
+    NO_CAPACITY = b'{"error":"no_capacity","message":"No capacity for a new computer right now. Try again in a minute.","retryAfterS":60}'
+
+    def test_no_capacity_shows_maritimes_sentence_and_reuses_an_awake_computer(self):
+        from live import MaritimeError
+        import io, urllib.error
+        listed = [{'id': 'a', 'name': 'Time Machine / old', 'status': 'ready', 'os': 'linux', 'createdAt': '1'}]
+        def fake(req, timeout=0):
+            raise urllib.error.HTTPError(req.full_url, 503, 'err', {}, io.BytesIO(self.NO_CAPACITY))
+        with patch.dict('os.environ', {'MARITIME_API_KEY': 'k'}), patch('live.urllib.request.urlopen', side_effect=fake):
+            with patch.object(Live, 'computers', return_value=listed):
+                got = Live().create_or_reuse('u', 'linux')
+                self.assertEqual((got['id'], got['reused']), ('a', True))
+                self.assertIn('No capacity for a new computer', got['note'])
+            with patch.object(Live, 'computers', return_value=[]):
+                with self.assertRaises(MaritimeError) as caught:
+                    Live().create_or_reuse('u', 'linux')
+        self.assertIn('No capacity for a new computer', str(caught.exception))
+        self.assertNotIn('..', str(caught.exception))
+
+    def test_no_capacity_wakes_a_sleeping_task_computer(self):
+        from live import MaritimeError
+        listed = [{'id': 'old', 'name': 'Time Machine / time-machine-a', 'status': 'sleeping', 'os': 'linux', 'createdAt': '1'},
+                  {'id': 'new', 'name': 'Time Machine / time-machine-b', 'status': 'sleeping', 'os': 'linux', 'createdAt': '2'},
+                  {'id': 'shop', 'name': 'Time Machine / shopify-demo', 'status': 'sleeping', 'os': 'linux', 'createdAt': '3'}]
+        full = MaritimeError(503, 'No capacity for a new computer right now.', 'unavailable')
+        woken = []
+        def request(path, body=None, binary=False, retry=False):
+            woken.append(path.split('/')[-2])
+            if woken[-1] == 'new':
+                raise MaritimeError(503, 'wake_timeout', 'unavailable')
+            return {'status': 'ready'}
+        live = Live()
+        live.request = request
+        with patch.object(Live, 'create', side_effect=full), patch.object(Live, 'computers', return_value=listed):
+            got = live.create_or_reuse('u', 'linux')
+            self.assertEqual((got['id'], got['reused'], woken), ('old', True, ['new', 'old']))
+            self.assertIn('Woke', got['note'])
+            with self.assertRaisesRegex(MaritimeError, 'No capacity'):
+                live.create_or_reuse('u', 'linux', busy={'old', 'new'})
+        limit = MaritimeError(429, 'You have 5 machines awake.', 'limit')
+        with patch.object(Live, 'create', side_effect=limit), patch.object(Live, 'computers', return_value=listed):
+            with self.assertRaisesRegex(MaritimeError, '5 machines'):
+                live.create_or_reuse('u', 'linux')
+        self.assertEqual(woken, ['new', 'old'])
+
+    def test_other_503s_do_not_reuse_a_computer(self):
+        from live import MaritimeError
+        with patch.object(Live, 'create', side_effect=MaritimeError(503, 'upstream down', 'unavailable')), \
+                patch.object(Live, 'computers', side_effect=AssertionError('must not look for a spare')):
+            with self.assertRaises(MaritimeError):
+                Live().create_or_reuse('u', 'linux')
+
     def test_limit_falls_back_to_an_idle_awake_time_machine_computer(self):
         from live import MaritimeError
         listed = [{'id': 'a', 'name': 'Time Machine / old', 'status': 'ready', 'os': 'linux', 'createdAt': '1'},

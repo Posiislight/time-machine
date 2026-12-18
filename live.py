@@ -52,7 +52,7 @@ HINT = {'auth': 'Check the Maritime key and its access to this computer.',
 def describe_error(status, message, kind):
     text = f'Maritime HTTP {status}'
     if message:
-        text += ': ' + message
+        text += ': ' + message.rstrip('.')
     return text + '. ' + HINT[kind]
 
 
@@ -64,7 +64,7 @@ def _message(raw):
     except ValueError:
         body = None
     if isinstance(body, dict):
-        for key in ('error', 'message', 'detail'):
+        for key in ('message', 'error', 'detail'):   # 'error' is often only a code, such as no_capacity
             value = body.get(key)
             if isinstance(value, dict):
                 value = value.get('message')
@@ -216,16 +216,33 @@ class Live:
                  and str(c.get('status') or '').lower() not in asleep]
         return sorted(found, key=lambda c: str(c.get('createdAt') or ''), reverse=True)
 
+    def wake_one(self, os_name, busy=()):
+        """Wake a sleeping computer the app made for an earlier task (never a named one such as shopify-demo), newest first."""
+        asleep = [c for c in self.computers() if str(c.get('name') or '').startswith('Time Machine / time-machine-')
+                  and c.get('status') == 'sleeping' and c.get('os') in (None, os_name) and c.get('id') not in set(busy)]
+        for found in sorted(asleep, key=lambda c: str(c.get('createdAt') or ''), reverse=True)[:3]:
+            try:
+                self.request(self.path(found['id']) + '/wake', {})
+            except ValueError:
+                continue
+            return found
+        return None
+
     def create_or_reuse(self, user, os_name, busy=()):
-        """A new computer; if Maritime refuses because too many are awake, an awake Time Machine computer nobody is using."""
+        """A new computer; if Maritime refuses (too many awake, or no capacity), an awake Time Machine computer nobody is using."""
         try:
             return self.create(user, os_name)
         except MaritimeError as error:
-            if error.kind != 'limit':
+            no_capacity = error.status == 503 and 'no capacity' in error.message.lower()
+            if error.kind != 'limit' and not no_capacity:
                 raise
             spare = [c for c in self.reusable(busy) if c.get('os') in (None, os_name)]
             if not spare:
-                raise
+                woken = self.wake_one(os_name, busy) if no_capacity else None
+                if not woken:
+                    raise
+                return {**woken, 'reused': True, 'note': f"{error.message} Woke your sleeping computer '{woken.get('name')}'; "
+                                                        "the agent opens the task's site fresh, so nothing from its last task is used."}
             pick = spare[0]
             return {**pick, 'reused': True, 'note': f"{error.message or 'Maritime limit reached'} Reusing your awake computer "
                                                     f"'{pick.get('name')}'; the agent opens the task's site fresh, so nothing from its last task is used."}
