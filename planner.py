@@ -4,10 +4,12 @@ import hashlib
 import classifier
 import inference
 import policy
+import shell_probe
 import templates
+import tool_probe
 import undo
 from native_maritime import TOO_LARGE
-from outcomes import CONFIRMED, IRREVERSIBLE, REPORTED, UNSUPPORTED
+from outcomes import CONFIRMED, IRREVERSIBLE, PARTIAL, REPORTED, UNSUPPORTED
 from sessions import encoded
 
 def _leaves(value):
@@ -28,11 +30,11 @@ WHY = {'pattern': 'saved from an earlier approved recovery', 'inferred': 'inferr
 
 
 class Planner:
-    def __init__(self, sessions, adapters, tools=None, patterns=None, ai=None, native=None, trusted=()):
+    def __init__(self, sessions, adapters, tools=None, patterns=None, ai=None, native=None, trusted=(), objects=None):
         self.sessions, self.adapters = sessions, adapters
         self.tools = tools or (lambda server: {})
         self.patterns, self.ai = patterns, ai
-        self.native, self.trusted = native or {}, tuple(trusted or ())
+        self.native, self.trusted, self.objects = native or {}, tuple(trusted or ()), objects
 
     @staticmethod
     def _parents(everything, side_effects=True):
@@ -79,8 +81,12 @@ class Planner:
         affected = self.affected(sid, checkpoint, effects)
         members = {e['id'] for e in affected}
         parents = {k: sorted(v & members) for k, v in self._parents(self.sessions.effects(sid), side_effects=False).items()}
+        gone = self._made_and_deleted(affected)
         for e in affected:
             if e['status'] in SKIP or e.get('channel') == 'recovery':
+                continue
+            if e['id'] in gone:
+                skipped.append({'effect': e['id'], 'detail': e['detail'], 'reason': 'Created and deleted along the way: nothing is left to undo'})
                 continue
             if e['status'] == 'held':
                 cancel.append(e['id'])
@@ -98,6 +104,24 @@ class Planner:
                 'revision': revision}
         plan['receipt'] = hashlib.sha256(encoded(plan).encode()).hexdigest()
         return plan
+
+    @staticmethod
+    def _made_and_deleted(affected):
+        """Everything done to an object that the same set of actions both created and deleted. Undoing any of it would only
+        bring back something that was not there at the start."""
+        out = set()
+        for d in affected:
+            target = (d.get('probe') or {}).get('target') or {}
+            if d['status'] != 'completed' or target.get('kind') != 'delete':
+                continue
+            ids = {str(v) for v in target['read']['args'].values()}
+            makers = [c for c in affected if c['seq'] < d['seq'] and c['status'] == 'completed' and c.get('server') == d.get('server')
+                      and (tool_probe.split(c.get('tool')) or ((), None, ()))[1] in tool_probe.MAKERS
+                      and ids <= undo.identifiers(c.get('response') or {}) and not ids & undo.identifiers(c.get('args_redacted') or {})]
+            if makers:
+                out |= {d['id'], makers[-1]['id']} | {e['id'] for e in affected if makers[-1]['seq'] < e['seq'] < d['seq'] and
+                                                     ((e.get('probe') or {}).get('target') or {}).get('prefix') == target['prefix']}
+        return out
 
     @staticmethod
     def _hold_back(steps, kept):
@@ -124,9 +148,11 @@ class Planner:
                             'note': f"Left in place: {detail.get(by, 'a later action')} depends on it and stays in effect"}
 
     def _kept(self, e):
+        if e.get('source') == shell_probe.SOURCE and undo.classify(e) == 'reversible':   # the files a command changed can be put back
+            return False
         if e.get('category') in KEPT_CATEGORIES or e['kind'] in ('message', 'payment'):
             return True
-        return bool(e.get('probe')) and undo.classify(e) == 'irreversible'
+        return bool(e.get('probe')) and not tool_probe.is_app(e) and undo.classify(e) == 'irreversible'
 
     def _step(self, e, order):
         changed = sorted(e.get('changed') or {})
@@ -141,14 +167,22 @@ class Planner:
         if e.get('probe') and e.get('source') in self.adapters and undo.classify(e) in ('reversible', 'conditional'):
             if TOO_LARGE in (e.get('before') or {}).values():
                 return unsupported('The earlier content was too large to keep')
+            if tool_probe.is_app(e):
+                return {**base, **self._app_step(e, changed)}
+            if e.get('source') == shell_probe.SOURCE:
+                left = shell_probe.leaves_behind(e['probe']['target'])
+                base.update(note='; '.join(left) or None)
+            else:
+                left = []
             return {**base, 'source': 'native', 'needs_approval': False,
-                    'best_outcome': CONFIRMED if undo.tier_of(e) == 'service' else REPORTED,
+                    'best_outcome': PARTIAL if left else CONFIRMED if undo.tier_of(e) == 'service' else REPORTED,
                     'preconditions': ['Current values still match what was recorded after the action'],
                     'expected_changes': {k: (e.get('before') or {}).get(k) for k in changed}}
         if e.get('undo') and not e.get('probe'):
             return {**base, 'source': 'native', 'needs_approval': False, 'best_outcome': REPORTED,
                     'note': 'Replays the recorded undo steps'}
         tools = self.tools(e['server']) if e.get('server') else {}
+        watched, e = e['probe']['target']['read'] if tool_probe.is_app(e) else None, tool_probe.plain(e)
         found, source, note = None, None, None
         if self.patterns and e.get('server'):
             p = self.patterns.lookup(e['server'], e['tool'], e.get('server_version'))
@@ -169,7 +203,8 @@ class Planner:
                 return unsupported(f'{source} recovery rejected: the tool {named} is not offered by this server')
         dropped = None
         if check and classifier.classify(e['server'], check['tool'], check['args'], tools.get(check['tool']),
-                                         self.native, None, self.trusted)['category'] != 'read':
+                                         self.native, None, self.trusted)['category'] != 'read' \
+                and not (self.objects and self.objects.safe_read(e['server'], check['tool'])):
             # the check runs outside the Gate, so it must be a known read; otherwise the step goes unverified
             check, dropped = None, f"verification step dropped: {found['check']['tool']} is not a known read"
         problems = templates.validate(found['args'], (tools.get(found['tool']) or {}).get('inputSchema'))
@@ -181,11 +216,13 @@ class Planner:
             ctx = templates.context(e)
             call = {'server': e['server'], 'tool': found['tool'], 'args': templates.render(found['args'], ctx)}
             rendered_check = {'server': e['server'], 'tool': check['tool'], 'args': templates.render(check['args'], ctx)} if check else None
+            if watched:   # the object was watched all along: check the reversal with the same read
+                rendered_check, dropped = {'server': e['server'], **watched}, None
         except ValueError as error:
             return unsupported(f'{source} recovery rejected: {error}')
         if any(v == TOO_LARGE for v in _leaves([call['args'], rendered_check and rendered_check['args']])):
             return unsupported('The earlier content was too large to keep')
-        refused = self._consequential(e, found, call, tools)
+        refused = self._consequential(e, found, call, tools, bool(watched))
         if refused:
             return unsupported(f'{source} recovery rejected: {refused}')
         trusted = source == 'pattern' and not dropped and self.patterns.trusted(found, e.get('server_version'))
@@ -200,7 +237,23 @@ class Planner:
                 + ([f"Reads {rendered_check['tool']} first and stops if it no longer shows what the action left"] if rendered_check
                    else ['Current state not read before this step'])}
 
-    def _consequential(self, e, found, call, tools):
+    def _app_step(self, e, changed):
+        """An undo through a connected app's own tools, worked out and stored when the action ran."""
+        target, before = e['probe']['target'], e.get('before') or {}
+        write, notes = target['write'], []
+        roles = e.get('changed') or {}
+        if write.get('recreates'):
+            notes.append('It will be recreated with a new id; its comments, history and links will not come back')
+        if target.get('hidden'):
+            notes.append('The app does not show what these did, so they stay: ' + ', '.join(target['hidden']))
+        shown = [k for k in changed if roles.get(k) == 'state']
+        return {'source': 'native', 'call': {'server': e['server'], 'tool': write['tool'], 'args': write['args']},
+                'needs_approval': bool(target.get('guessed')), 'best_outcome': PARTIAL if notes else CONFIRMED, 'note': '; '.join(notes) or None,
+                'required_before': shown, 'expected_changes': {k: before.get(k) for k in shown},
+                'preconditions': ['Current values still match what was recorded after the action']
+                + (["Approve this step: the undo was worked out from the app's tool list"] if target.get('guessed') else [])}
+
+    def _consequential(self, e, found, call, tools, watched=False):
         """Why a proposed reversal must not run (it would repeat the original or reach the outside world), or None."""
         category = classifier.classify(call['server'], call['tool'], call['args'], tools.get(call['tool']), self.native,
                                        None, self.trusted)['category']
@@ -208,6 +261,7 @@ class Planner:
             return f"{call['tool']} would itself send, publish or move money"
         if call['tool'] == e.get('tool'):
             restores = any(isinstance(v, str) and v.startswith('{{before.') for v in _leaves(found['args']))
-            if not restores or call['args'] == (e.get('args_redacted') or {}):
+            same = call['args'] == (e.get('args_redacted') or {})
+            if same or not (restores or watched):   # watched: different arguments, and the object is read back afterwards
                 return f"calling {call['tool']} again would repeat the original action rather than reverse it"
         return None

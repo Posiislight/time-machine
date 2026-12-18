@@ -14,6 +14,27 @@ TEMPLATE = {'upstreams': {'maritime': {'url': 'https://mcp.maritime.sh/mcp',
                                        'headers': {'Authorization': 'Bearer <your Maritime key>'}}},
             'trusted': [], 'policy': {'hold_seconds': 20, 'max_sends': 20, 'max_deletes': 50, 'spend_cap': None},
             'observed_ttl': 30, 'ai_model': None}
+REF_HINT = 'use values like {{args.id}} or {{before.title}}'
+
+
+def _check_recovery(name, up):
+    """Optional per server: capture (read objects before and after a call), recover ({tool: {read, write}}), and for Maritime
+    shell_undo (keep earlier versions of files on the computer around each shell command; adds about 3 seconds to each)."""
+    if not isinstance(up.get('capture', True), bool):
+        raise ValueError(f'Upstream {name}: capture must be true or false')
+    if not isinstance(up.get('shell_undo', False), bool):
+        raise ValueError(f'Upstream {name}: shell_undo must be true or false')
+    recover = up.get('recover', {})
+    if not isinstance(recover, dict):
+        raise ValueError(f'Upstream {name}: recover must be an object of tool names')
+    for tool, rule in recover.items():
+        rule = rule if isinstance(rule, dict) else {}
+        for part in ('read', 'write'):
+            step = rule.get(part)
+            if step is None and part == 'write':
+                continue   # Time Machine works the write out, and a person approves it
+            if not (isinstance(step, dict) and isinstance(step.get('tool'), str) and isinstance(step.get('args'), dict) and step['args']):
+                raise ValueError(f'Upstream {name}: recover.{tool}.{part} needs a tool and its args; {REF_HINT}')
 
 
 def _url_ok(url):
@@ -49,6 +70,7 @@ def load(path):
             raise ValueError(f'Upstream {name}: headers must be text')
         if any('<' in v for v in headers.values()):
             raise ValueError(f'Upstream {name}: replace the placeholder header values in connections.json')
+        _check_recovery(name, up)
     if not isinstance(out['trusted'], list) or not isinstance(out['policy'], dict):
         raise ValueError('trusted must be a list and policy an object')
     return out

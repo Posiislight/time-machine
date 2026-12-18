@@ -472,7 +472,8 @@ class PreconditionTests(TicketHarness):
         eid = self.recorded('create_ticket', {'title': 'Printer broken'}, {'id': 'T-1', 'title': 'Printer broken', 'status': 'open'})
         _, out = self.execute([eid])
         self.assertEqual([c[0] for c in self.app.calls], ['get_ticket', 'delete_ticket', 'get_ticket'])
-        self.assertEqual(out['steps'][0]['state'], outcomes.REPORTED)
+        self.assertEqual(out['steps'][0]['state'], outcomes.CONFIRMED)   # the last read says it is gone
+        self.assertIn('no longer there', out['steps'][0]['evidence'])
         self.assertNotIn('T-1', self.app.tickets)
 
     def test_without_a_read_the_plan_says_the_current_state_was_not_read(self):
@@ -554,7 +555,7 @@ class TemplateRetryTests(TicketHarness):
         plan = self.planner.plan(self.sid, effects=[eid])
         second = self.ex.run(self.sid, plan['receipt'], [s['id'] for s in plan['steps']], effects=[eid])
         self.assertEqual([c[0] for c in self.app.calls], ['get_ticket', 'delete_ticket', 'get_ticket'])
-        self.assertEqual(second['state'], outcomes.REPORTED)
+        self.assertEqual(second['state'], outcomes.CONFIRMED)
         self.assertNotIn('T-1', self.app.tickets)
 
 

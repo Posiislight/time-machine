@@ -88,7 +88,8 @@ class Forward:
                 continue
             adapter = self.adapters.get(e.get('source'))
             if (not e.get('probe') or adapter is None or not keys or undo.tier_of(e) != 'service'
-                    or undo.classify(e) not in ('reversible', 'conditional') or e.get('inverse') == 'recipe'):
+                    or undo.classify(e) not in ('reversible', 'conditional') or e.get('inverse') == 'recipe'
+                    or not adapter.redoable(e['probe'].get('target'))):
                 steps.append({**base, 'source': 'unsupported', 'note': FOR_AGENT, 'best_outcome': outcomes.UNSUPPORTED})
                 continue
             if TOO_LARGE in after.values():
@@ -180,7 +181,7 @@ class Forward:
             current = adapter.read(target)
         except Exception as error:
             self.sessions.verify(sid, e['id'], source, tier, 'not_checked', [])
-            return outcomes.UNCERTAIN, f'Could not read {probes.SOURCE_LABEL.get(source, source)}: {error}'
+            return outcomes.UNCERTAIN, f'Could not read {probes.label(source)}: {error}'
         if _moved(adapter, e, current, keys):
             self.sessions.verify(sid, e['id'], source, tier, 'drift', adapter.matches(before, current, keys))
             return outcomes.CONFLICT, 'Changed since the rollback; nothing was touched'
@@ -214,7 +215,7 @@ class Forward:
         after = e.get('after') or {}
         keys = [k for k in sorted(e.get('changed') or {}) if k in after]
         detail = [{'key': k, 'expected': after.get(k), 'actual': after.get(k), 'ok': True} for k in keys]
-        tier = probes.SOURCE_TIER.get(e.get('source'), 'none')
+        tier = probes.tier(e.get('source'))
         self.sessions.verify(sid, e['id'], e.get('source'), tier, 'match', detail)
         evidence = probes.evidence(e.get('source'), detail) if detail else 'Simulated from the recording'
         self.sessions.mark_redone(sid, e['id'], evidence)

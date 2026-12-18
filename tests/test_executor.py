@@ -230,8 +230,7 @@ class ExecutorTests(unittest.TestCase):
             effect = next(e for e in self.s.effects(self.sid) if e['id'] == eid)
             self.client.handlers['get'] = lambda a, v=value: ok(f'{{"name": "{v}"}}')
             step = {'call': {'tool': 'update_contact'}, 'check': {'server': 'crm', 'tool': 'get', 'args': {}}}
-            with mock.patch('executor.extract', return_value={'name': value}):
-                state, _ = self.ex._finish(self.sid, effect, step)
+            state, _ = self.ex._finish(self.sid, effect, step)
             self.assertEqual(state, expected)
 
     def test_refused_send_writes_no_recovery_effect(self):

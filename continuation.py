@@ -3,7 +3,7 @@ import json
 import logging
 import threading
 
-from outcomes import CONFLICT, RESTORED
+from outcomes import CONFLICT, PARTIAL, RESTORED
 
 LIMIT = 10
 log = logging.getLogger(__name__)
@@ -39,16 +39,16 @@ class Continuation:
         values = {}
         for s in restored:
             e = effects.get(s['effect']) or {}
-            for k in sorted(e.get('changed') or {}):
+            for k in sorted(k for k, role in (e.get('changed') or {}).items() if role in ('state', 'derived')):
                 if len(values) < 20:
                     values[k] = (e.get('before') or {}).get(k)
         summary = {
-            'reversed': [s['detail'] for s in restored],
+            'reversed': [s['detail'] for s in restored] + [f"{s['detail']} (partly: {s['evidence']})" for s in run['steps'] if s['state'] == PARTIAL],
             'removed_resources': sorted({r for s in restored for r in (effects.get(s['effect']) or {}).get('resources') or []
                                          if (effects.get(s['effect']) or {}).get('category') == 'create'}),
             'restored_values': values,
             'irreversible': [k['detail'] for k in run['kept']],
-            'not_reversed': [s['detail'] for s in run['steps'] if s['state'] not in RESTORED and s['state'] != CONFLICT],
+            'not_reversed': [s['detail'] for s in run['steps'] if s['state'] not in RESTORED and s['state'] not in (CONFLICT, PARTIAL)],
             'unresolved_conflicts': [s['detail'] for s in run['steps'] if s['state'] == CONFLICT],
             'remaining_obligations': [f"Redo or reconsider: {s['detail']}" for s in restored],
             'memory_restored': False,

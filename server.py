@@ -9,6 +9,9 @@ from maritime import Maritime
 from sessions import Sessions
 from live import Live
 from workspace import Workspace
+import agent_tools
+import shell_probe
+import tool_probe
 import undo as undo_rules
 from continuation import Continuation
 import executor as executor_mod, planner as planner_mod
@@ -57,17 +60,21 @@ def runtime():
             agent_side,own=clients(),clients()   # Time Machine's own sessions are never the agent's
             adapters=probes.registry(); native={}
             if 'maritime' in own:
-                adapters['maritime_file']=native_maritime.FileProbe(own['maritime']); native.update(native_maritime.table('maritime'))
+                adapters['maritime_file']=native_maritime.FileProbe(own['maritime']); adapters[shell_probe.SOURCE]=shell_probe.ShellProbe(own['maritime'])
+                native.update(native_maritime.table('maritime',conn['upstreams']['maritime'].get('shell_undo',False)))
             sessions=Sessions(store); seen=ObservedStore(store)
             control=Control(store)
             gate=Gate(sessions,adapters,conn['policy'],seen,conn['observed_ttl'],control=control)
             pats=patterns_mod.Patterns(store)
             cont=Continuation(sessions)
             proxy=mcp_proxy.McpProxy(gate,sessions,agent_side,native,conn['trusted'],seen,pats,cont)
+            readers={n:mcp_client.McpClient(u['url'],u.get('headers'),timeout=10) for n,u in conn['upstreams'].items()}   # short waits: these reads sit in front of the agent's call
+            proxy.objects=tool_probe.Objects(readers,proxy.tool_meta,conn['upstreams'],skip=tuple(native)); adapters.update(proxy.objects.adapters())
             undo_engine=undo_rules.Undo(sessions,adapters,Workspace(sessions).run_recipe,seen)
             ai=ai_planner.AiPlanner(model=conn['ai_model']) if os.environ.get('OPENROUTER_API_KEY') else None
-            planner=planner_mod.Planner(sessions,adapters,proxy.tool_meta,pats,ai,native,conn['trusted'])
+            planner=planner_mod.Planner(sessions,adapters,proxy.tool_meta,pats,ai,native,conn['trusted'],proxy.objects)
             executor=executor_mod.Executor(sessions,gate,planner,undo_engine,own,native,pats,cont,control=control)
+            proxy.undo_tools=agent_tools.AgentTools(sessions,planner,executor,control)
             _runtime={'conn':conn,'sessions':sessions,'gate':gate,'proxy':proxy,'own':own,'adapters':adapters,'native':native,'observed':seen,'undo':undo_engine,'planner':planner,'executor':executor,'patterns':pats,'continuation':cont,'control':control,'store':store,'branches':Branches(store,sessions),'chat':Chat(store),'compensations':Compensations(store,sessions)}
             _runtime['ui']=UiApi(_runtime)
         return _runtime

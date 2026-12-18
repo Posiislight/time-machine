@@ -98,7 +98,7 @@ export function inspector(ctx) {
   const undone = detail.raw && detail.raw.status === 'undone';
   const foot = h('div', { class: 'insp-foot' },
     undone && nav.forward ? act('redo-2', `Put back #${number} (roll forward)`, nav.forward, { primary: true })
-    : readOnly ? h('div', { class: 'why nothing-to-undo' }, icon('eye', 13), h('span', null, 'This step only looked at the page. Nothing was changed, so there is nothing to undo.'))
+    : readOnly ? h('div', { class: 'why nothing-to-undo' }, icon('eye', 13), h('span', null, 'This step changed nothing itself, so there is nothing to undo.'))
       : detail.reversibility === 'irreversible'
         ? act('lock', 'Compensation options for #' + number, nav.irreversible, { primary: true })
         : act('eye', `Preview rollback of #${number}${dependents.length ? ` and ${dependents.length} dependent${dependents.length === 1 ? '' : 's'}` : ''}`, nav.rollback, { primary: true }),

@@ -6,7 +6,8 @@ compares with the recorded before-state. Only a full match marks an effect undon
 import hashlib
 import json
 
-from probes import SOURCE_TIER, evidence
+from outcomes import PARTIAL
+from probes import evidence, tier
 from sessions import encoded
 
 LEGACY = 'Ran the recorded undo steps on the computer.'
@@ -15,7 +16,7 @@ KEPT = ('irreversible', 'unobserved')   # never undone or replayed; kept in the 
 
 def tier_of(effect):
     if effect.get('source'):
-        return SOURCE_TIER[effect['source']]
+        return tier(effect['source'])
     return 'manual' if effect['status'] in ('completed', 'not_completed', 'undone') else 'none'
 
 
@@ -55,6 +56,9 @@ def _id_like(name):
     return name.lower() == 'id' or name.lower().endswith('_id') or name.endswith('Id') or name.endswith('ID')
 
 
+PLACES = ('computer_id', 'computerId')   # say where a call ran, not which object it worked on
+
+
 def identifiers(value, depth=0):
     """Identifier values in a tool's arguments or response: under id-like keys, specific enough to mean one object.
 
@@ -66,7 +70,7 @@ def identifiers(value, depth=0):
     for k, v in items:
         if isinstance(v, (dict, list)):
             out |= identifiers(v, depth + 1)
-        elif _id_like(k) and not isinstance(v, bool) and isinstance(v, (str, int)) and len(str(v)) >= 3:
+        elif _id_like(k) and k not in PLACES and not isinstance(v, bool) and isinstance(v, (str, int)) and len(str(v)) >= 3:
             out.add(str(v))
     return out
 
@@ -75,8 +79,23 @@ def _linked(earlier, later):
     """later names an object that earlier created, returned or worked on (for tools no probe watches)."""
     if earlier.get('server') and later.get('server') and earlier['server'] != later['server']:
         return False
+    a, b = (((e.get('probe') or {}).get('target') or {}).get('prefix') for e in (earlier, later))
+    if a and (a == b or later.get('category') in ('send', 'publish')):
+        return False   # what the earlier action changed is known field by field, so a shared name alone links nothing
     used = identifiers(later.get('args_redacted') or {})
     return bool(used) and bool(used & (identifiers(earlier.get('response') or {}) | identifiers(earlier.get('args_redacted') or {})))
+
+
+def _same_state(earlier, later):
+    """Both moved the same recorded value, or later made something inside a folder earlier made. Two computers never share files."""
+    a, b = (((e.get('probe') or {}).get('target') or {}).get('identity') for e in (earlier, later))
+    if a and b and a != b:
+        return False
+    mine, theirs = set(_keys(earlier, 'state')), set(_keys(later, 'state'))
+    if mine & theirs:
+        return True
+    made = tuple(k + '/' for k in mine if k.startswith('file:/') and (earlier.get('before') or {}).get(k) is None)
+    return bool(made) and any(k.startswith(made) for k in theirs)
 
 
 def edges(effects):
@@ -86,9 +105,9 @@ def edges(effects):
                    and e.get('channel') != 'recovery' and classify(e) != 'read-only'), key=lambda e: e['seq'])
     out = []
     for i, later in enumerate(live):
-        state, declared = set(_keys(later, 'state')), later.get('depends_on') or []
+        declared = later.get('depends_on') or []
         out += [(earlier['id'], later['id']) for earlier in live[:i]
-                if state & set(_keys(earlier, 'state')) or earlier['operation_key'] in declared or _linked(earlier, later)]
+                if _same_state(earlier, later) or earlier['operation_key'] in declared or _linked(earlier, later)]
     return out
 
 
@@ -206,6 +225,14 @@ class Undo:
         if self.observed and e.get('server'):
             self.observed.touch(e['server'], e.get('resources') or [])
 
+    def _follow(self, sid, e, adapter, moved):
+        prefix = e['probe']['target'].get('prefix')
+        self.sessions.record(sid, 'recreated', {'id': e['id'], **moved['renamed']})
+        for other in self.sessions.effects(sid):
+            target = (other.get('probe') or {}).get('target') or {}
+            if target.get('prefix') == prefix and other.get('source') == e['source']:
+                self.sessions.annotate(sid, other['id'], probe={**other['probe'], 'target': adapter.retarget(target, moved['renamed'])})
+
     def _apply(self, sid, e, step):
         try:
             return step()
@@ -247,20 +274,28 @@ class Undo:
         if _inverse(e) == 'recipe':
             self._apply(sid, e, lambda: self.run_recipe(json.loads(e['undo'])))
         else:   # None marks a key that did not exist before
-            self._apply(sid, e, lambda: adapter.restore(target, {k: before.get(k) for k in _keys(e, 'state')}, current))
+            moved = self._apply(sid, e, lambda: adapter.restore(target, {k: before.get(k) for k in _keys(e, 'state')}, current))
+            if isinstance(moved, dict) and moved.get('renamed'):   # recreated under a new id: earlier actions on it follow it there
+                target = moved['target']
+                self._follow(sid, e, adapter, moved)
         try:
             actual = adapter.read(target)
         except Exception as error:   # the restore ran; only its result is unknown
             return failed(error, 'result_unread')
         # skip derived keys a later action outside the undo set also moved: they can't return to their old value
         contested = {k for x in others if x['seq'] > e['seq'] for k in (x.get('changed') or {})}
-        detail = adapter.matches(before, actual, _keys(e, 'state') + [k for k in _keys(e, 'derived') if k not in contested])
+        compared = (adapter.compared(target, e.get('changed') or {}) if hasattr(adapter, 'compared')
+                    else _keys(e, 'state') + [k for k in _keys(e, 'derived') if k not in contested])
+        detail = adapter.matches(before, actual, compared)
         if not detail:   # zero keys compared proves nothing
             verify(source, tier, 'not_checked', [])
             return None
         if all(d['ok'] for d in detail):
             verify(source, tier, 'match', detail)
-            self.sessions.mark_undone(sid, e['id'], evidence(source, detail))
+            left = adapter.left_over(target, before, e.get('changed') or {}, current, actual) if hasattr(adapter, 'left_over') else []
+            if left:
+                self.sessions.annotate(sid, e['id'], outcome=PARTIAL)
+            self.sessions.mark_undone(sid, e['id'], '; '.join([evidence(source, detail)] + left))
             result['undone'].append(e['id'])
             return None
         verify(source, tier, 'mismatch', detail)

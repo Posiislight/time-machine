@@ -1,13 +1,14 @@
 """Recovery executor: runs an approved plan newest first, through the Gate, and reports honest outcome states."""
 import hashlib
+import json
 import time
 
 import actions
 import classifier
 import outcomes
 import probes
+import tool_probe
 import undo
-from gate import extract
 from mcp_client import McpError
 
 
@@ -57,7 +58,7 @@ class Executor:
                                                         'seconds': round(time.monotonic() - began, 2)})
             results.append({'step': step['id'], 'effect': step['effect'], 'detail': step['detail'], 'source': step['source'],
                             'state': state, 'evidence': evidence})
-            if state not in outcomes.RESTORED:
+            if state not in outcomes.RESTORED and state != outcomes.PARTIAL:
                 # whatever this action built on must stay too; independent steps carry on
                 self._stick(stuck, parents, step['effect'], step['effect'])
             if self.control and self.control.get(sid)['pause_after_step'] and reached < len(plan['steps']):
@@ -131,6 +132,8 @@ class Executor:
             if landed == 'restored':
                 self._settle_attempts(sid, live, 'completed', 'Read back after an uncertain attempt: the earlier values are in place')
                 return self._native_confirm(sid, effect)
+            if landed == 'as_left' and (((effect['probe'].get('target') or {}).get('write')) or {}).get('recreates'):
+                return outcomes.UNCERTAIN, 'An earlier attempt may have recreated this under a new id; look for a copy before trying again'
             if landed == 'as_left':
                 self._settle_attempts(sid, live, 'not_completed', 'Read back after an uncertain attempt: nothing had changed')
                 retried = retried + live
@@ -180,7 +183,14 @@ class Executor:
         tier = undo.tier_of(effect)
         self.sessions.verify(sid, effect['id'], effect['source'], tier, 'match', detail)
         evidence = probes.evidence(effect['source'], detail)
+        left = adapter.left_over(effect['probe'].get('target'), effect.get('before') or {}, effect.get('changed') or {}, current, current) \
+            if hasattr(adapter, 'left_over') else []
+        if left:
+            evidence = '; '.join([evidence] + left)
+            self.sessions.annotate(sid, effect['id'], outcome=outcomes.PARTIAL)
         self.sessions.mark_undone(sid, effect['id'], evidence)
+        if left:
+            return outcomes.PARTIAL, evidence
         return outcomes.from_check('match', tier, len(detail)), evidence
 
     def _native(self, sid, effect, reason):
@@ -200,9 +210,15 @@ class Executor:
             return outcomes.UNCERTAIN, 'Nothing could be compared'
         checks = [v for v in self.sessions.state(sid)['verifications'] if v['effect'] == effect['id']]
         last = checks[-1] if checks else None
+        if self._effect(sid, effect['id']).get('outcome') == outcomes.PARTIAL:
+            return outcomes.PARTIAL, self._undone_evidence(sid, effect)
         if last and last['result'] == 'match':
             return outcomes.from_check('match', last['tier'], len(last['detail'] or [])), probes.evidence(last['source'], last['detail'])
         return outcomes.REPORTED, 'Ran the recorded undo steps'
+
+    def _undone_evidence(self, sid, effect):
+        events = [json.loads(e['detail']) for e in self.sessions.state(sid)['events'] if e['kind'] == 'undone']
+        return next((d['evidence'] for d in reversed(events) if d['id'] == effect['id']), 'Partly put back')
 
     # -- template tier ----------------------------------------------------------------------------------------------------
     def _read(self, check):
@@ -213,17 +229,18 @@ class Executor:
             result = self.clients[check['server']].call_tool(check['tool'], check['args'])
         except (TimeoutError, McpError, OSError):
             return 'unread', None
-        if isinstance(result, dict) and result.get('isError'):
-            return 'gone', None
-        seen = extract(result)
-        return ('ok', seen) if isinstance(seen, dict) else ('unread', None)
+        try:
+            return tool_probe.parse(result)
+        except ValueError:   # an error that isn't "not found" says nothing about the object
+            return 'unread', None
 
     @staticmethod
     def _compare(effect, kind, seen):
         """Where the object stands: 'restored', 'as_left', 'moved' or 'unknown' (nothing comparable)."""
-        before = effect.get('before') or {}
-        left = {k: v for k, v in ((effect.get('after') or effect.get('response') or {}).items())
-                if not isinstance(v, (dict, list))}
+        effect = tool_probe.plain(effect)
+        before = {k: v for k, v in (effect.get('before') or {}).items() if not tool_probe.volatile(k)}
+        after = effect.get('after') or tool_probe.flatten(tool_probe.unwrap(effect.get('response') or {}))
+        left = {k: v for k, v in after.items() if not isinstance(v, (dict, list)) and not tool_probe.volatile(k)}
         if kind == 'gone':
             return 'restored' if not before else 'moved'   # a created object that is gone is back to "not there"
         if kind != 'ok':
@@ -292,15 +309,21 @@ class Executor:
         state, evidence = outcomes.REPORTED, f"Reported by the tool: {step['call']['tool']} succeeded"
         check = step.get('check')
         if check and check['server'] in self.clients:
-            before = effect.get('before') or {}
+            own = tool_probe.plain(effect)
+            moved = {tool_probe.name_of(k) for k, role in (effect.get('changed') or {}).items() if role != 'volatile'}
+            before = {k: v for k, v in (own.get('before') or {}).items() if not moved or k in moved}
             kind, seen = read or self._read(check)
             seen = seen or {}
             detail = [{'key': k, 'expected': before[k], 'actual': seen.get(k), 'ok': seen.get(k) == before[k]}
                       for k in sorted(before) if k in seen] if kind == 'ok' else []
+            if kind == 'gone' and not before:   # it was created by this action, and the app says it is no longer there
+                detail = [{'key': 'exists', 'expected': False, 'actual': False, 'ok': True}]
             result = 'not_checked' if not detail else ('match' if all(d['ok'] for d in detail) else 'mismatch')
             self.sessions.verify(sid, effect['id'], effect.get('server'), 'service', result, detail)
             if result == 'match':
-                state, evidence = outcomes.CONFIRMED, probes.evidence(effect.get('server'), detail)
+                state = outcomes.CONFIRMED
+                evidence = (f"Confirmed by {effect.get('server')}: it is no longer there" if kind == 'gone'
+                            else probes.evidence(effect.get('server'), detail))
             elif result == 'mismatch':
                 state, evidence = outcomes.FAILED, 'The app shows different values after the reversal'
         else:   # no check, or no connection to run it: nothing was compared

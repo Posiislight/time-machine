@@ -3,6 +3,7 @@ import re
 import shlex
 
 import probes
+import shell_probe
 
 ROOTS = ('/data/', '/home/desk/')
 TOO_LARGE = '[too large to keep]'
@@ -60,6 +61,14 @@ def _read_values(args, result):
     return _resource(args, path), {'file:' + path: text}
 
 
+def _shell(args):
+    return 'read' if isinstance(args, dict) and shell_probe.only_reads(args.get('command')) else 'machine'
+
+
+def _shell_title(args):
+    return 'Ran `' + ' '.join(str(args.get('command') or '').split())[:140] + '` on the computer'
+
+
 def _android(args):
     return 'read' if args.get('action') in ('ui_tree', 'list_apps') else 'unknown'
 
@@ -79,7 +88,7 @@ def _computer_batch(args):
     return 'unknown'
 
 
-def table(server='maritime'):
+def table(server='maritime', shell_undo=False):
     return {server: {
         'read_file': {'category': 'read', 'reads': _read_values},
         'get_computer': {'category': 'read'},
@@ -87,7 +96,7 @@ def table(server='maritime'):
         'request_takeover': {'category': 'read'},
         'android': {'category': _android},
         'write_file': {'category': 'update', 'resources': _file_resources, 'probe': _write_probe},
-        'run_shell': {'category': 'machine'},
+        'run_shell': {'category': _shell, 'describe': _shell_title, **({'probe': lambda args: shell_probe.probe(args, _identity(args))} if shell_undo else {})},
         'close_computer': {'category': 'machine'},
         # seen in the live tools/list (2026-12-01); Maritime sends no annotations, so name hints alone would misjudge them
         'delete_computer': {'category': 'machine'},          # destroys a whole computer: kept on rewind, never undone

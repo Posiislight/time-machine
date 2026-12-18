@@ -4,13 +4,18 @@ import json
 import re
 
 SENSITIVE = re.compile(r'password|secret|token|key|authorization|card|cvv|iban|ssn', re.I)
+OBJECT_ID = re.compile(r'(?:^|_|-)(?:id|ID)$|[a-z0-9]I[dD]$')   # card_id, tokenId: names an object, isn't the secret itself
 MAX_STRING = 16_384
 REDACTED = '[redacted]'
 
 
+def sensitive(name):
+    return bool(SENSITIVE.search(str(name))) and not OBJECT_ID.search(str(name))
+
+
 def redact(value, truncate=True):
     if isinstance(value, dict):
-        return {k: (REDACTED if SENSITIVE.search(str(k)) else redact(v, truncate)) for k, v in value.items()}
+        return {k: (REDACTED if sensitive(k) else redact(v, truncate)) for k, v in value.items()}
     if isinstance(value, list):
         return [redact(v, truncate) for v in value]
     if truncate and isinstance(value, str):

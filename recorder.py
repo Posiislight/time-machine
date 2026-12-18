@@ -30,7 +30,7 @@ class Recorder:
             adapter = self._adapter(probe)
             if before is None:   # a fresh observed value may stand in for this read (gate.py)
                 before = probes.check_size(adapter.read(probe.get('target')))   # a failed read dispatches nothing
-            if probes.SOURCE_TIER[probe['source']] == 'service':
+            if probes.tier(probe['source']) == 'service':
                 inverse = 'restore'
         if undo:
             inverse = 'recipe'
@@ -82,6 +82,35 @@ class Recorder:
         self.sessions.observe(sid, eid, after, {k: roles[k] for k in changed}, inverse)
         self.sessions.reconcile(sid, eid, 'completed', probes.observed(source, changed, before, after))
         return self._effect(sid, eid)
+
+    def settle_object(self, sid, eid, failed=False):
+        """After a call to a connected app: read the object again and store what changed and the way back.
+
+        Returns False when the probe can't speak for the call. The probe is then dropped, so nothing is claimed from it."""
+        effect = self._effect(sid, eid)
+        adapter, seen = self._adapter(effect['probe']), None
+        for attempt in range(2):
+            try:
+                seen = adapter.settled(effect, failed)
+                if seen:
+                    probes.check_size(seen['after'])
+                break
+            except Exception as error:
+                seen = None
+                self.sessions.record(sid, 'settle_failed', {'id': eid, 'error': str(error)})
+                if attempt == 0:
+                    self.sleep(0.5)
+        if not seen:
+            self.release(sid, eid)
+            return False
+        if 'before' in seen:   # a probe that only learns afterwards which things to describe
+            self.sessions.annotate(sid, eid, before=seen['before'])
+        self.sessions.annotate(sid, eid, probe={'source': effect['source'], 'target': seen['target']}, inverse=seen['inverse'])
+        self.sessions.observe(sid, eid, seen['after'], seen['changed'])
+        return True
+
+    def release(self, sid, eid):
+        self.sessions.annotate(sid, eid, probe=None, source=None, before=None, inverse=None)
 
     def reconcile(self, sid, eid, status, evidence):
         effect = self._effect(sid, eid)

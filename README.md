@@ -74,7 +74,45 @@ claude mcp add --transport http time-machine http://127.0.0.1:8765/mcp --header 
 What happens to each call:
 - **Reads** pass straight through.
 - **Sends** wait 20 s by default (`policy.hold_seconds` in `connections.json`) before they are forwarded; cancel them in that window.
-- **Payments**, **exact repeats of irreversible actions**, and **actions on something with an uncertain outcome** return "Waiting for approval" until you approve them.
+- **Payments**, **exact repeats of irreversible actions**, and **actions on something with an uncertain outcome** return "Waiting for approval" until you approve them in the dashboard (open the session; the request is at the top).
+
+#### Undo for any connected app
+
+For a tool it has no built-in knowledge of, Time Machine looks at the app's own tool list. It finds the read that matches the action (`update_ticket` → `get_ticket`), reads the object before and after, and works out the way back:
+
+- **Edits** put back only the fields that changed.
+- **Pairs** use the opposite tool: label/unlabel, archive/unarchive, close/reopen, assign/unassign.
+- **Creates** are deleted, unless someone has changed the object since.
+- **Deletes** are restored with the app's restore tool. Without one the object is recreated, and the result is *Partially restored* (new id; comments and history are lost).
+
+Every undo is read back. Someone else's later change is never overwritten. A way back that was worked out like this needs a person's approval. An undo never sends, publishes or pays.
+
+What it can't do: an action whose app offers no matching read, or no tool that puts the value back, is reported *Unsupported*. `python tests/test_scenarios.py` prints every scenario it is tested on.
+
+Optional settings for each server in `connections.json`:
+
+```json
+"tracker": {"url": "https://example.com/mcp",
+  "capture": true,
+  "recover": {"issue_write": {
+    "read":  {"tool": "issue_read",  "args": {"id": "{{args.id}}"}},
+    "write": {"tool": "issue_write", "args": {"id": "{{args.id}}", "title": "{{before.title}}"}}}}}
+```
+
+- `recover` declares the read and the way back when names don't give them away. A declared undo needs no approval, and the action is refused if its earlier value can't be read.
+- `capture: false` turns off the extra reads (two per changing call).
+
+#### Undo for shell commands on a Maritime computer
+
+Add `"shell_undo": true` to the `maritime` entry. Files under `/data` and `/home/desk` are then recorded around each `run_shell`, and a person can put them back. It is off by default because it adds about 3 seconds to each command (measured on a live computer).
+
+- Earlier contents stay on that computer, in `/data/.time-machine`. Time Machine stores only paths, sizes, modes and a short hash.
+- Plain file commands (`rm`, `mv`, `cp`, `mkdir`, `sed -i`, `echo > file`) can be *Confirmed restored*. Anything else is at best *Partially restored*: network calls, installs and running programs are not undone, and the report says so.
+- Caches, browser profiles, `node_modules`, virtual environments and files over 50 MB are not kept. If one changes, the report names it (caches and browser profiles change by themselves and are ignored).
+
+#### Undo tools for the agent
+
+The agent also gets `time_machine_list_actions`, `time_machine_preview_undo` and `time_machine_request_undo`. It sees only its own session and can't approve its own request: a person presses **Approve** in the dashboard, the agent repeats the call, and the undo runs only if it is still exactly what was approved.
 
 The server answers only on 127.0.0.1:8765. Every POST (including `/mcp`) needs the `X-Local-Token` header; GETs are limited to local requests by Host check.
 

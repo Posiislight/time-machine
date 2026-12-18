@@ -172,6 +172,7 @@ export async function workspaceScreen({ params, query }) {
   const modeSlot = h('div');
   const stateSlot = h('div', { class: 'ws-status' });
   const stage = h('div', { class: 'ws-stage' });
+  const askSlot = h('div', { class: 'outcome-slot' });
   const bannerSlot = h('div', { class: 'outcome-slot' });
   const stageBody = h('div', { style: 'flex:1;min-height:0;display:flex;flex-direction:column' });
   const chatSlot = h('div', { class: 'chat' });
@@ -369,8 +370,34 @@ export async function workspaceScreen({ params, query }) {
     S.deciding = null; renderChat(); renderToolbar();
   }
 
+  /** A connected agent's call that waits for a person: exactly what it asks for, and the only place to allow it. */
+  async function answer(effect, decision) {
+    if (S.answering) return;
+    S.answering = effect.id; S.askError = null; renderAsks();
+    try { await post('/api/effect/approve', { session: id, effect: effect.id, decision }); } catch (e) { S.askError = e.message; }
+    S.answering = null;
+    await refresh(true);
+  }
+
+  function renderAsks() {
+    const asks = effects().filter(e => e.waiting);
+    const shown = JSON.stringify([asks, S.answering, S.askError]);
+    if (S.asksShown === shown) return;   // redrawing on every refresh could swallow a click
+    S.asksShown = shown;
+    mount(askSlot, asks.slice(0, 3).map(e => h('div', { class: 'outcome tone-warn ask', role: 'alert' }, icon('octagon-pause', 16),
+      h('div', { class: 'outcome-text' }, h('strong', null, (e.waiting.approved ? 'Approved: ' : e.waiting.undo ? 'The agent asks to undo its own work: ' : 'The agent needs your approval: ') + (e.title || e.description)),
+        e.waiting.approved ? h('span', null, 'It runs when the agent repeats the call.') : e.waiting.lines.map(t => h('span', null, t)),
+        e.waiting.more && !e.waiting.approved ? h('span', null, `and ${e.waiting.more} more; select the action to see everything`) : null),
+      e.waiting.approved ? null : [
+        button('Approve', { size: 'sm', kind: 'primary', disabled: !!S.answering, onClick: () => answer(e, 'approve') }),
+        button('Decline', { size: 'sm', disabled: !!S.answering, onClick: () => answer(e, 'deny') })])),
+      asks.length > 3 ? h('span', { class: 'faint small' }, `${asks.length - 3} more waiting`) : null,
+      S.askError ? h('div', { class: 'inline-error' }, 'Could not save your answer: ' + S.askError) : null);
+  }
+
   const dismissed = run => { try { return localStorage.getItem('tm-outcome-' + id) === run; } catch (_) { return false; } };
   function renderBanner() {
+    renderAsks();
     if (S.data.recovering) {
       mount(bannerSlot, h('div', { class: 'rolling', role: 'status', 'aria-live': 'polite' }, h('span', { class: 'spin' }, icon('loader-circle', 16, 'var(--info)')),
         h('div', { class: 'outcome-text' }, h('strong', null, 'Rolling back…'), h('span', null, 'Steps are being reversed and checked. The history and timeline update as each one finishes.')),
@@ -469,7 +496,7 @@ export async function workspaceScreen({ params, query }) {
   document.addEventListener('keydown', onKey);
 
   renderTypes(); renderRows(); renderToolbar(); renderStage(); renderChat(); renderTimeline(); renderBanner();
-  const screen = h('div', { class: 'ws' }, history, h('div', { class: 'ws-main' }, toolbar, h('div', { class: 'ws-stage' }, bannerSlot, stageBody, chatSlot), tlSlot), inspectorSlot);
+  const screen = h('div', { class: 'ws' }, history, h('div', { class: 'ws-main' }, toolbar, h('div', { class: 'ws-stage' }, askSlot, bannerSlot, stageBody, chatSlot), tlSlot), inspectorSlot);
   S.pollTimer = setInterval(() => { if (!document.hidden) refresh(); }, 3000);
   S.frameTimer = setInterval(pollFrame, 2000);
   screen.cleanup = () => { clearInterval(S.pollTimer); clearInterval(S.frameTimer); document.removeEventListener('keydown', onKey); };

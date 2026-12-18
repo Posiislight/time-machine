@@ -110,6 +110,12 @@ class Gate:
             return {**decision, 'effect': eid}
         status = 'held' if decision['decision'] == 'stage' else 'pending'
         before = self._before(action, probe)
+        if probe and (probe.get('target') or {}).get('guessed') is not None and not probe['target'].get('strict'):
+            try:   # a read Time Machine worked out by itself must never hold the agent up
+                before = probes.check_size(self.adapters[probe['source']].read(probe['target']))
+            except Exception as error:
+                log.info('No earlier value for %s: %s', action['tool'], error)
+                probe = None
         eid = self.recorder.begin(sid, self._key(action, effects), kind_of(action['category']), describe(action), probe,
                                   status=status, meta=meta, before=before)
         try:
@@ -153,6 +159,8 @@ class Gate:
             return
         if response is not None:
             self.sessions.annotate(sid, eid, response=redact(response))
+        if effect.get('probe') and hasattr(self.adapters.get(effect['source']), 'settled'):
+            return self._settle_object(sid, effect, failed)
         if effect.get('probe'):
             try:
                 self.recorder.settle(sid, eid, attempts=1)
@@ -160,12 +168,28 @@ class Gate:
                 return   # stays pending; the recorder logged settle_failed
             after = self.effect(sid, eid)
             if after['status'] == 'unknown' and not failed:
-                label = probes.SOURCE_LABEL.get(after['source'], after['source'])
+                label = probes.label(after['source'])
                 self.sessions.reconcile(sid, eid, 'completed', f'Tool reported success; {label} saw no change')
             if self.observed and after.get('after') and effect.get('resources'):
                 self.observed.put(effect['server'], effect['resources'][0], after['after'], effect['source'], 'service')
             return
         if failed:
+            self.sessions.mark_unknown(sid, eid, 'The tool reported an error; it may have done part of its work')
+        else:
+            self.sessions.reconcile(sid, eid, 'completed', 'Reported by the tool')
+
+    def _settle_object(self, sid, effect, failed):
+        eid, name = effect['id'], probes.label(effect['source'])
+        known = self.recorder.settle_object(sid, eid, failed)
+        seen = self.effect(sid, eid)
+        changed = sorted(k for k, role in (seen.get('changed') or {}).items() if role != 'volatile')
+        if known and changed:
+            self.sessions.reconcile(sid, eid, 'completed', probes.observed(seen['source'], changed, seen.get('before') or {}, seen.get('after') or {}))
+        elif known and failed:
+            self.sessions.reconcile(sid, eid, 'not_completed', f'The tool reported an error and {name} shows no change')
+        elif known:
+            self.sessions.reconcile(sid, eid, 'completed', f'Tool reported success; {name} saw no change')
+        elif failed:
             self.sessions.mark_unknown(sid, eid, 'The tool reported an error; it may have done part of its work')
         else:
             self.sessions.reconcile(sid, eid, 'completed', 'Reported by the tool')

@@ -2,10 +2,20 @@
 import json
 import os
 
-SOURCE_TIER = {'gmail': 'service', 'calendar': 'service', 'sheets': 'service', 'store': 'service', 'page': 'page', 'maritime_file': 'service'}
-SOURCE_LABEL = {'gmail': 'Google Gmail', 'calendar': 'Google Calendar', 'sheets': 'Google Sheets', 'store': 'Northwind Supply', 'page': 'the page', 'maritime_file': 'the Maritime computer'}
+SOURCE_TIER = {'gmail': 'service', 'calendar': 'service', 'sheets': 'service', 'store': 'service', 'page': 'page', 'maritime_file': 'service', 'maritime_shell': 'service'}
+SOURCE_LABEL = {'gmail': 'Google Gmail', 'calendar': 'Google Calendar', 'sheets': 'Google Sheets', 'store': 'Northwind Supply', 'page': 'the page', 'maritime_file': 'the Maritime computer', 'maritime_shell': 'the Maritime computer'}
 MAX_KEYS = 200
+APP = 'app:'   # any connected app, read and restored through its own tools (tool_probe.py): 'app:<server>'
 MAX_BYTES = 256_000
+
+
+def tier(source):
+    return 'service' if str(source).startswith(APP) else SOURCE_TIER.get(source, 'none')
+
+
+def label(source):
+    source = str(source)
+    return source[len(APP):] if source.startswith(APP) else SOURCE_LABEL.get(source, source)
 
 
 def check_size(snapshot):
@@ -22,15 +32,15 @@ def changed_keys(before, after):
 
 def evidence(source, detail):
     ok = sum(1 for d in detail if d['ok'])
-    if SOURCE_TIER.get(source) == 'page':
+    if tier(source) == 'page':
         return f'Shown on the page: {ok} of {len(detail)} values match'
-    return f'Confirmed by {SOURCE_LABEL.get(source, source)}: {ok} of {len(detail)} values match'
+    return f'Confirmed by {label(source)}: {ok} of {len(detail)} values match'
 
 
 def observed(source, changed, before, after):
     shown = [f'{k} {before.get(k)} → {after.get(k)}' for k in changed[:3]]
     more = f' and {len(changed) - 3} more' if len(changed) > 3 else ''
-    prefix = 'Shown on the page' if SOURCE_TIER.get(source) == 'page' else f'Confirmed by {SOURCE_LABEL.get(source, source)}'
+    prefix = 'Shown on the page' if tier(source) == 'page' else f'Confirmed by {label(source)}'
     return f'{prefix}: {", ".join(shown)}{more}'
 
 
@@ -51,6 +61,9 @@ class ProbeAdapter:
 
     def appended_kind(self, keys=None):
         return 'external'
+
+    def redoable(self, target):
+        return True   # a roll forward may write the recorded after-values
 
     def matches(self, before, actual, keys):
         return [{'key': k, 'expected': before.get(k), 'actual': actual.get(k), 'ok': before.get(k) == actual.get(k)} for k in keys]

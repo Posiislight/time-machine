@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import urlparse
 
+import agent_tools
 import demo
 import outcomes
 import probes
@@ -95,13 +96,19 @@ def humanize(key):
 
 
 def _name(key):
-    return humanize(key) if str(key).startswith('store:') else key
+    key = str(key)
+    if key.startswith('file:'):
+        return key[len('file:'):]
+    if '#' in key and key.count('/') >= 2:   # a connected app's field: 'tracker/ticket/TCK-1#title'
+        thing, field = key.rsplit('#', 1)
+        return f"{thing.split('/', 2)[2]} {field.replace('_', ' ')}"
+    return humanize(key) if key.startswith('store:') else key
 
 
 def state_changes(effect):
     """[(field name, before, after)] for the fields a store-probed step really changed (derived totals left out)."""
     changed, before, after = effect.get('changed') or {}, effect.get('before') or {}, effect.get('after') or {}
-    return [(humanize(k), before.get(k), after.get(k)) for k in sorted(changed) if changed[k] == 'state' and str(before.get(k)) != str(after.get(k))]
+    return [(_name(k), before.get(k), after.get(k)) for k in sorted(changed) if changed[k] == 'state' and str(before.get(k)) != str(after.get(k))]
 
 
 ACTION_VERBS = {'left_click': 'Clicked', 'double_click': 'Double-clicked', 'right_click': 'Right-clicked', 'type': 'Typed', 'key': 'Pressed',
@@ -181,6 +188,8 @@ def ui_kind(effect):
     after) is not known to be irreversible; its outcome was simply never observed."""
     if effect.get('channel') == 'recovery':
         return 'recovery'
+    if effect.get('tool') == agent_tools.REQUEST:   # asking changes nothing; what it undoes is recorded on those actions
+        return 'read-only'
     kind = undo_rules.classify(effect)
     if (kind == 'irreversible' and effect.get('category') == 'unknown' and not effect.get('probe') and effect['status'] == 'completed'
             and effect['kind'] not in ('message', 'payment')):
@@ -219,6 +228,20 @@ def _host(effects):
         if e.get('server'):
             return e['server']
     return ''
+
+
+def waiting_for(effect):
+    """What a connected agent is asking a person to allow, or None. (An auto-run's held step has its own approval card.)"""
+    if effect['status'] != 'awaiting_approval' or effect.get('channel') != 'mcp':
+        return None
+    args, is_undo = effect.get('args_redacted') or {}, effect.get('tool') == agent_tools.REQUEST
+    if is_undo:
+        lines = [f"{s['action']}: " + (' · '.join(f'{_name(k)} → {"removed again" if v is None else v}' for k, v in s['puts_back'].items()) or 'reversed')
+                 + (f". {s['note']}" if s.get('note') else '') for s in args.get('would_undo', [])]
+        lines += [f"Stays: {s['action']}" + (f" ({s['why']})" if s.get('why') else '') for s in args.get('would_stay', [])]
+    else:
+        lines = [f'{k}: {_show(v)}' for k, v in args.items()]
+    return {'undo': is_undo, 'approved': effect.get('approval') == 'approved', 'lines': lines[:12], 'more': max(0, len(lines) - 12)}
 
 
 class UiApi:
@@ -343,7 +366,7 @@ class UiApi:
         marks = self.rt['branches'].checkpoints(sid)
         tag = {m['position']: f"C{m['ordinal']}" for m in reversed(marks)}
         effects = [{'id': e['id'], 'seq': e['seq'], 'tool': e.get('tool') or e['kind'], 'description': e['detail'], 'title': effect_title(e),
-                    'reversibility': ui_kind(e), 'status': e['status'], 'checkpoint': tag.get(i + 1),
+                    'reversibility': ui_kind(e), 'status': e['status'], 'waiting': waiting_for(e), 'checkpoint': tag.get(i + 1),
                     'significant': significant(e, undo_rules.classify(e)),
                     'time': (e.get('response') or {}).get('demo_time') or '',
                     'flagged': e['status'] in ('not_completed', 'unknown', 'awaiting_approval')
@@ -476,11 +499,11 @@ class UiApi:
                 if d.get('state') != 'running':
                     final[d['step']] = d
         by_id = {e['id']: e for e in state['effects']}
-        undone, left = [], []
+        undone, left, partly = [], [], []
         for d in final.values():
             eff = by_id.get(d.get('effect'))
             if eff:
-                (undone if d['state'] in RESTORED else left).append((eff, d['state']))
+                (undone if d['state'] in RESTORED else partly if d['state'] == outcomes.PARTIAL else left).append((eff, d['state']))
         left += [(by_id[x.split(':')[0]], 'not reached') for x in _detail(run).get('remaining', []) if x.split(':')[0] in by_id]
         began_at = next((e['created'] for e in events if e['seq'] == began), '')
         checks = [([v for v in state['verifications'] if v['effect'] == eff['id'] and v['created'] >= began_at] or [None])[-1] for eff, _ in undone]
@@ -489,23 +512,26 @@ class UiApi:
         fields = {}
         for eff, _ in sorted(undone, key=lambda p: p[0]['seq']):   # oldest first: its before-state is what the field returned to
             for name, was, _now in state_changes(eff):
-                if was is not None:
-                    fields.setdefault(name, was)
-        back = [f'{name} is back to {value}' for name, value in fields.items()]
+                if was is not None or eff.get('source') != 'store':
+                    fields.setdefault(name, was)   # the first answer stays, so a thing made and later deleted reads as gone, not back
+        back = [f'{name} is gone again' if value is None else f'{name} is back to {_clip(value, 60)}' for name, value in fields.items()]
         quiet = [effect_title(eff) for eff, _ in undone if not state_changes(eff)]
         undone_text = '; '.join(dict.fromkeys(back + quiet))
         reasons = {'not reached': 'not reached', 'Conflict detected': 'changed since', 'Uncertain': 'could not be checked',
                    'Unsupported': 'no way to undo it', 'Irreversible': 'cannot be undone', 'held_back': 'left in place: a later step depends on it'}
         left_text = '; '.join(dict.fromkeys(f'{effect_title(eff)} ({reasons.get(s, s.lower())})' for eff, s in left))
+        partly_text = 'Partly undone, see the report: ' + '; '.join(dict.fromkeys(effect_title(eff) for eff, _ in partly)) if partly else ''
         if undone and not left:
             text = 'Undone: ' + undone_text + (' (simulated)' if simulated else ' (checked in the store)' if in_store else '')
         elif left:
             text = 'Still in effect: ' + left_text + ('. Undone: ' + undone_text if undone else '') + (' (simulated)' if simulated else '')
         else:
-            text = 'Nothing was undone'
+            text = partly_text or 'Nothing was undone'
+        if partly and (undone or left):
+            text += '. ' + partly_text
         after = [e for e in events if e['seq'] > run['seq']]
         refreshed = True if any(e['kind'] == 'page_refreshed' for e in after) else False if any(e['kind'] == 'page_refresh_failed' for e in after) else None
-        return {'run': f"rcv_{run['seq']:04x}", 'tone': 'ok' if undone and not left else 'warn', 'text': text, 'finished': run['created'],
+        return {'run': f"rcv_{run['seq']:04x}", 'tone': 'ok' if undone and not left and not partly else 'warn', 'text': text, 'finished': run['created'],
                 'refreshed': refreshed, 'simulated': simulated, 'superseded': any(e['kind'] == 'external_action' for e in after)}
 
     @staticmethod

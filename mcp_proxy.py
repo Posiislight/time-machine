@@ -5,7 +5,9 @@ import threading
 import uuid
 
 import actions
+import agent_tools
 import classifier
+import tool_probe
 from mcp_client import McpError
 
 
@@ -27,6 +29,8 @@ class McpProxy:
         self.native, self.trusted, self.observed = native or {}, tuple(trusted), observed
         self.patterns, self.continuation = patterns, continuation
         self.tools, self.agents, self.lock = None, {}, threading.Lock()
+        self.undo_tools = None   # agent_tools.AgentTools: lets the agent list its actions and ask for an undo
+        self.objects = None   # tool_probe.Objects: before and after reads for tools with no native entry
 
     def _load_tools(self):
         with self.lock:
@@ -71,7 +75,7 @@ class McpProxy:
             if method == 'ping':
                 return 200, {}, {'jsonrpc': '2.0', 'id': mid, 'result': {}}
             if method == 'tools/list':
-                tools = [{**meta, 'name': name} for name, (_, _, meta) in self._load_tools().items()]
+                tools = [{**meta, 'name': name} for name, (_, _, meta) in self._load_tools().items()] + (agent_tools.TOOLS if self.undo_tools else [])
                 return 200, {}, {'jsonrpc': '2.0', 'id': mid, 'result': {'tools': tools}}
             if method == 'tools/call':
                 result = self.call(sid, params.get('name'), params.get('arguments') or {}, params.get('_meta') or {})
@@ -85,6 +89,8 @@ class McpProxy:
             return self._deliver(sid, self._call(sid, name, args, meta))
 
     def _call(self, sid, name, args, meta):
+        if self.undo_tools and name in agent_tools.NAMES:
+            return self.undo_tools.call(sid, name, args) if isinstance(args, dict) else tool_error('Tool arguments must be an object')
         found = self._load_tools().get(name)
         if not found:
             return tool_error(f'Unknown tool: {name}')
@@ -96,9 +102,14 @@ class McpProxy:
         try:
             pattern = self.patterns.lookup(server, tool, version) if self.patterns else None
             found_class = classifier.classify(server, tool, args, tmeta, self.native, pattern, self.trusted)
-            probe = entry['probe'](args) if entry.get('probe') else None
+            probe = (entry['probe'](args) if entry.get('probe') else
+                     self.objects.probe(server, tool, args, found_class['category']) if self.objects and not entry else None)
             action = {**actions.normalize('mcp', server, tool, args, session=sid, idempotency_key=meta.get('tm_key')),
                       **found_class, 'server_version': version}
+            if entry.get('describe'):
+                action['description'] = entry['describe'](args)
+            elif probe and tool_probe.is_app({'source': probe['source'], 'probe': probe}):   # name the object, so a person knows what they approve
+                action['description'] = f"{tool} on {server} ({' '.join(probe['target']['prefix'].split('/')[1:])})"
         except Exception as error:
             return tool_error(f'Time Machine could not classify this call: {error}')
         d = self.gate.begin(sid, action, probe)
