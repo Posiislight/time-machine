@@ -514,7 +514,7 @@ export async function workspaceScreen({ params, query }) {
   renderTypes(); renderRows(); renderToolbar(); renderStage(); renderChat(); renderTimeline(); renderBanner();
   const screen = h('div', { class: 'ws' }, history, h('div', { class: 'ws-main' }, toolbar, h('div', { class: 'ws-stage' }, askSlot, bannerSlot, stageBody, chatSlot), tlSlot), inspectorSlot);
   S.pollTimer = setInterval(() => { if (!document.hidden) refresh(); }, 3000);
-  S.frameTimer = setInterval(pollFrame, 2000);
+  S.frameTimer = setInterval(pollFrame, 4000);
   screen.cleanup = () => { clearInterval(S.pollTimer); clearInterval(S.frameTimer); document.removeEventListener('keydown', onKey); };
   pollFrame();
   if (S.selected) select(S.selected);

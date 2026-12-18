@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import patch
-from live import Live
+from live import MaritimeError, Live
 
 class LiveTests(unittest.TestCase):
     def test_create_uses_documented_route_and_stable_user(self):
@@ -114,7 +114,67 @@ class MaritimeErrorTests(unittest.TestCase):
         with patch.dict('os.environ', {'MARITIME_API_KEY': 'k'}), patch('live.urllib.request.urlopen', side_effect=fake):
             with self.assertRaises(ValueError):
                 Live(sleep=lambda s: None).action('valid', {'action': 'left_click', 'coordinate': [1, 1]})
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len([c for c in calls if c.full_url.endswith('/actions')]), 1)
+
+
+class ScreenServiceTests(unittest.TestCase):
+    """Maritime's screenshot service leaks display connections and then answers 502, so Time Machine restarts it."""
+
+    def setUp(self):
+        Live.forget_screens()
+
+    def fake(self, broken=False, exec_fails=False):
+        calls, state = [], {'broken': broken}
+
+        def request(path, body=None, binary=False, retry=False):
+            kind = path.rsplit('/', 1)[1].split('?')[0]
+            calls.append((kind, body))
+            if kind == 'exec':
+                if exec_fails:
+                    raise ValueError('no exec')
+                state['broken'] = False
+                return {'exitCode': 0}
+            if state['broken']:
+                raise MaritimeError(502, 'computer_error', 'unavailable')
+            return {'image': 'x', 'mime': 'image/jpeg'} if binary else {'ok': True}
+
+        live = Live(sleep=lambda s: None)
+        live.request = request
+        return live, calls
+
+    def kinds(self, calls):
+        return [k for k, _ in calls]
+
+    def test_a_broken_screen_is_restarted_and_the_picture_taken_again(self):
+        live, calls = self.fake(broken=True)
+        self.assertEqual(live.capture('pc')['image'], 'x')
+        self.assertEqual(self.kinds(calls), ['screenshot', 'exec', 'screenshot'])
+        self.assertIn('desktopd/server.py', calls[1][1]['command'])
+
+    def test_a_restart_that_cannot_run_keeps_the_original_error(self):
+        live, calls = self.fake(broken=True, exec_fails=True)
+        with self.assertRaises(MaritimeError):
+            live.capture('pc')
+        with self.assertRaises(MaritimeError):
+            live.capture('pc')
+        self.assertEqual(self.kinds(calls).count('exec'), 1)   # not again within the cooldown
+
+    def test_a_failed_action_restarts_the_screen_but_is_not_repeated(self):
+        live, calls = self.fake(broken=True)
+        with self.assertRaises(MaritimeError):
+            live.action('pc', {'action': 'left_click', 'coordinate': [1, 1]})
+        self.assertEqual(self.kinds(calls), ['actions', 'exec'])
+
+    def test_the_screen_is_restarted_before_the_leak_fills_up(self):
+        live, calls = self.fake()
+        for _ in range(Live.GRAB_LIMIT - 1):
+            live.capture('pc')
+        live.action('pc', {'action': 'left_click', 'coordinate': [1, 1]})
+        self.assertNotIn('exec', self.kinds(calls))
+        live.capture('pc')
+        self.assertEqual(self.kinds(calls)[-2:], ['exec', 'screenshot'])
+        live.capture('pc')
+        self.assertEqual(self.kinds(calls).count('exec'), 1)   # the count starts again
 
 
 class ReuseTests(unittest.TestCase):

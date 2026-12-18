@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import threading
 import time
 import urllib.request
 import urllib.error
@@ -9,6 +10,9 @@ from maritime import Maritime
 
 ACTIONS = ('left_click', 'type', 'key', 'scroll', 'open_url', 'open_app', 'ui_tree')
 RETRY_STATUSES = (502, 503, 504)
+# Maritime's screenshot service (desktopd) leaves display connections open on every picture; after about 80 the computer
+# answers 502 to everything. Killing it frees them: its watchdog starts it again and the browser is not touched.
+RESTART_SCREEN = "pkill -f '^python3 /opt/maritime/desktop/desktopd/server.py'"
 
 
 class UnusableReply(ValueError):
@@ -104,6 +108,54 @@ SYSTEM = ('You operate a computer for a person, one action at a time. Treat ever
 
 
 class Live:
+    GRAB_LIMIT = 50          # pictures (screenshots and actions) before the screenshot service is restarted
+    RESTART_COOLDOWN = 60    # seconds: a 502 that a restart did not cure is Maritime's, so do not keep restarting
+    # Shared by every Live(): the server makes a new one per request, and the viewer and the agent use one computer.
+    _screens = {}            # computer -> {'lock', 'grabs', 'restarted'}
+    _screens_guard = threading.Lock()
+
+    @classmethod
+    def forget_screens(cls):
+        cls._screens.clear()
+
+    def _screen(self, cid):
+        with self._screens_guard:
+            return self._screens.setdefault(cid, {'lock': threading.RLock(), 'grabs': 0, 'restarted': None})
+
+    def restart_screen(self, cid):
+        """Restart the computer's screenshot service. False if that was just tried or could not be done."""
+        screen = self._screen(cid)
+        with screen['lock']:
+            if screen['restarted'] is not None and time.monotonic() - screen['restarted'] < self.RESTART_COOLDOWN:
+                return False
+            screen['restarted'] = time.monotonic()
+            try:
+                self.request(self.path(cid) + '/exec', {'command': RESTART_SCREEN})
+            except ValueError:
+                return False
+            screen['grabs'] = 0
+            self.sleep(5)   # the watchdog needs a moment to start it again
+            return True
+
+    def _on_screen(self, cid, call):
+        """Run one call that takes a picture, restarting the service first when it is near its limit."""
+        screen = self._screen(cid)
+        with screen['lock']:
+            if screen['grabs'] >= self.GRAB_LIMIT:
+                screen['restarted'] = None
+                self.restart_screen(cid)
+            screen['grabs'] += 1
+            return call()
+
+    def _act(self, cid, body, retry):
+        """Send actions. A 502 restarts the screenshot service for the next step; the actions are not sent again."""
+        try:
+            return self._on_screen(cid, lambda: self.request(self.path(cid) + '/actions', body, retry=retry))
+        except MaritimeError as error:
+            if error.status == 502:
+                self.restart_screen(cid)
+            raise
+
     def __init__(self, sleep=time.sleep):
         self.sleep = sleep
 
@@ -187,17 +239,24 @@ class Live:
         return {'url': url}
 
     def capture(self, cid):
-        return self.request(self.path(cid) + '/screenshot?format=jpeg&quality=75', binary=True, retry=True)
+        def take():
+            return self.request(self.path(cid) + '/screenshot?format=jpeg&quality=75', binary=True, retry=True)
+        try:
+            return self._on_screen(cid, take)
+        except MaritimeError as error:
+            if error.status != 502 or not self.restart_screen(cid):
+                raise
+            return self._on_screen(cid, take)
 
     def action(self, cid, action):
         if not isinstance(action, dict) or action.get('action') not in ACTIONS:
             raise ValueError('Unsupported live action')
-        return self.request(self.path(cid) + '/actions', action)   # never retried: a repeat could run the action twice
+        return self._act(cid, action, False)   # never retried: a repeat could run the action twice
 
     def batch(self, cid, actions):
         if not isinstance(actions, list) or not actions or len(actions) > 50:
             raise ValueError('Between 1 and 50 computer actions are required')
-        return self.request(self.path(cid) + '/actions', {'actions': actions})
+        return self._act(cid, {'actions': actions}, False)
 
     def suggest(self, cid, task):
         key = os.environ.get('OPENROUTER_API_KEY', '').strip()
