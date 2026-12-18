@@ -66,7 +66,7 @@ function groupRows(rows, keepOpen) {
 export async function workspaceScreen({ params, query }) {
   const id = params.id;
   const S = { data: await get('/api/ui/session', { id }), mode: 'live', selected: query.a || null, detail: null, tab: 'overview', checked: new Set(), filter: '', type: '',
-    suggestion: null, reloadMsg: null, reloading: false, auto: { running: false, steps: 0, done: false, reason: null }, chatBusy: false, frameTimer: null, pollTimer: null, frame: null, lastJson: '' };
+    suggestion: null, help: null, reloadMsg: null, reloading: false, auto: { running: false, steps: 0, done: false, reason: null }, chatBusy: false, frameTimer: null, pollTimer: null, frame: null, lastJson: '' };
   try { S.auto = await get('/api/ui/autorun/status', { id }); } catch (_) { /* older server */ }
   // A simulated session has no computer to watch, and a session without a computer has no live view: open on the recorded state.
   if (S.data.simulated || S.data.computer === false) S.mode = 'hist';
@@ -347,6 +347,7 @@ export async function workspaceScreen({ params, query }) {
       const out = await post('/api/ui/chat', { session: id, text });
       input.value = '';
       S.suggestion = out.suggestion && out.suggestion.action ? out.suggestion : null;
+      S.help = out.suggestion && out.suggestion.status === 'blocked' && !out.suggestion.action ? out.suggestion.explanation || 'The agent needs you to do this step.' : null;
       await refresh(true);
     } catch (e) { S.chatError = e.message; renderChat(); }
     S.chatBusy = false; sendButton.disabled = false;
@@ -395,6 +396,19 @@ export async function workspaceScreen({ params, query }) {
       S.askError ? h('div', { class: 'inline-error' }, 'Could not save your answer: ' + S.askError) : null);
   }
 
+  async function openComputer() {
+    const tab = window.open('', '_blank');   // opened during the click so it is not blocked as a popup
+    try {
+      if (!tab) throw new Error('Allow pop-ups for this page to open the computer');
+      tab.opener = null;
+      const { url } = await post('/api/live/viewer', { session: id });
+      tab.location.replace(url);
+      S.chatError = null;
+    } catch (e) { if (tab) tab.close(); S.chatError = e.message; }
+    renderChat();
+  }
+  const computerButton = () => button('Open Maritime computer', { size: 'sm', icon: 'link', onClick: openComputer });
+
   const dismissed = run => { try { return localStorage.getItem('tm-outcome-' + id) === run; } catch (_) { return false; } };
   function renderBanner() {
     renderAsks();
@@ -422,6 +436,7 @@ export async function workspaceScreen({ params, query }) {
 
   function renderChat() {
     const log = S.data.chat.slice(-4);
+    const help = S.help || (S.auto.needs_human && !S.auto.running ? S.auto.reason : null);
     mount(chatSlot,
       log.length ? h('div', { class: 'chat-log' }, log.map(m => h('div', { class: 'chat-msg' }, h('span', { class: 'who' }, m.role === 'user' ? 'You' : m.role === 'system' ? 'Time Machine' : 'Agent'), h('span', null, m.text)))) : null,
       S.suggestion ? h('div', { class: 'suggest', role: 'alert' }, icon('octagon-pause', 14, 'var(--warn)'),
@@ -431,7 +446,8 @@ export async function workspaceScreen({ params, query }) {
         S.suggestion.approvable === false ? h('span', { class: 'faint', title: S.suggestion.why || '' }, 'Do this step yourself') :
         button(S.deciding === 'approve' ? 'Approving…' : 'Approve step', { size: 'sm', kind: 'primary', disabled: !!S.deciding, onClick: () => decide('approve'),
           title: 'Runs this one step, records it, then lets the agent continue' }),
-        button(S.deciding === 'dismiss' ? 'Declining…' : 'Decline', { size: 'sm', disabled: !!S.deciding, onClick: () => decide('dismiss'), title: 'Nothing runs; the agent stops' })) : null,
+        button(S.deciding === 'dismiss' ? 'Declining…' : 'Decline', { size: 'sm', disabled: !!S.deciding, onClick: () => decide('dismiss'), title: 'Nothing runs; the agent stops' }), computerButton()) : null,
+      help && !S.suggestion ? h('div', { class: 'suggest' }, icon('triangle-alert', 14, 'var(--warn)'), h('span', { class: 'grow' }, help), computerButton()) : null,
       S.notice && !S.suggestion ? h('div', { class: 'chat-notice' }, icon('info', 12), h('span', null, S.notice)) : null,
       S.chatError ? h('div', { class: 'inline-error' }, S.chatError) : null,
       h('div', { class: 'instruct' }, icon('sparkles', 14), input, kbd('↵'), sendButton));

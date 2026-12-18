@@ -178,6 +178,14 @@ class Live:
             return {**pick, 'reused': True, 'note': f"{error.message or 'Maritime limit reached'} Reusing your awake computer "
                                                     f"'{pick.get('name')}'; the agent opens the task's site fresh, so nothing from its last task is used."}
 
+    def viewer(self, cid):
+        """A short-lived link that lets a person control the computer. Anyone holding it can, so never store or log it."""
+        out = self.request(self.path(cid) + '/viewer', {'mode': 'control', 'ttlS': 600, 'reason': 'Time Machine: the agent needs your input'})
+        url = out.get('url') if isinstance(out, dict) else None
+        if not isinstance(url, str) or not url.startswith('https://'):
+            raise ValueError('Maritime did not return a viewer link')
+        return {'url': url}
+
     def capture(self, cid):
         return self.request(self.path(cid) + '/screenshot?format=jpeg&quality=75', binary=True, retry=True)
 

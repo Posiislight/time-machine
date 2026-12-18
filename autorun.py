@@ -179,7 +179,8 @@ class AutoRun:
                 suggestion = run['suggestion']
                 shown = {k: suggestion[k] for k in ('id', 'explanation', 'action', 'why', 'approvable')} if suggestion else None
                 return {'running': run['running'], 'state': run['state'], 'steps': run['steps'], 'done': run['done'],
-                        'reason': run['reason'], 'suggestion': shown, 'target': run['target']}
+                        'reason': run['reason'], 'suggestion': shown, 'target': run['target'],
+                        'needs_human': run['state'] == 'awaiting_approval' or run.get('blocked', False)}
         return self._from_history(sid)
 
     def approve(self, sid, suggestion_id):
@@ -429,6 +430,7 @@ class AutoRun:
                 claimed = status in DONE_WORDS or (not status and bool(DONE_TEXT.search(explanation)))
                 finished = claimed and not PENDING.search(explanation)
                 if status == 'blocked':
+                    run['blocked'] = True
                     if explanation:
                         self.chat.add(sid, 'agent', explanation[:3900])
                     return self._end(sid, 'incomplete', 'The agent says it cannot continue: ' + (explanation[:300] or 'no reason given'))

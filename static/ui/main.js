@@ -11,8 +11,11 @@ import { recoveryScreen } from './screens/recovery.js';
 import { irreversibleScreen } from './screens/irreversible.js';
 import { branchesScreen } from './screens/branches.js';
 import { compareScreen } from './screens/compare.js';
+import { labScreen } from './lab/index.js';
 
 init(document.getElementById('top'));
+route('/lab', labScreen);
+route('/lab/:view', labScreen);
 route('/sessions', sessionsScreen);
 route('/demo', demoScreen);
 route('/s/:id', workspaceScreen);
@@ -24,4 +27,4 @@ route('/s/:id/irreversible', irreversibleScreen);
 route('/s/:id/branches', branchesScreen);
 route('/s/:id/compare/:a/:b', compareScreen);
 route('/_components', () => gallery());
-start(document.getElementById('view'), '/sessions');
+start(document.getElementById('view'), '/lab');

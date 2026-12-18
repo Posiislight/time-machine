@@ -27,6 +27,31 @@ Both ran on a Maritime computer (remote desktop) with a real Google account, wit
 
 The failure in the Gmail scenario is staged, and is labelled as such in the video.
 
+## Flash-sale demo (the main demo)
+
+An agent makes 17 mistakes across five American commerce apps that share one backend; Time Machine shows the history, previews the rewind, reverses the work while keeping a warehouse worker's independent change, verifies it, then runs a corrected branch. Everything is simulated: no email, payment, supplier order or storefront is ever contacted, and the agent is a fixed script, not a model.
+
+**Run:** `python server.py`, then open `http://127.0.0.1:8765/#/lab`.
+
+**Reset:** the red **Reset demo** button in the left rail. State lives in `flashsale.sqlite3` in the data folder; no manual cleanup is needed.
+
+**Show it:**
+
+1. *Objective*: read the instruction, press **Start disaster scenario**.
+2. *Agent execution*: watch 17 mutations commit (one human change, 5 Newark units damaged, lands after #8).
+3. *Operations dashboard* and the five application views: 13 deviations, $41,600 exposure.
+4. *Execution history*: open event #7, choose the initial checkpoint, **Preview rewind to this checkpoint**.
+5. *Rewind*: check the plan and the preserved human change, **Confirm rewind**. The optional "inject a failure" list shows an honest halt and a safe retry.
+6. After **Recovery verified**: Newark 195 available and 5 damaged, Los Angeles 300.
+7. *Alternative branch*: create it, run it.
+8. *Comparison*: 13 deviations against 0.
+
+**Presentation mode** (left rail) walks the same eight phases.
+
+**Tests:** `python -m unittest discover -s tests`, and `python tests/e2e_flashsale.py --runs 3` for the browser run (needs `pip install playwright && playwright install chromium`).
+
+The flash-sale lab has its own ledger in `flashsale/`; it does not yet share the session/gate ledger used for live agents.
+
 ## Run it
 
 No third-party packages. Python 3.11+.
@@ -138,7 +163,7 @@ The server answers only on 127.0.0.1:8765. Every POST (including `/mcp`) needs t
 
 ### Dashboard and demo mode
 
-Open `http://127.0.0.1:8765/`. `#/demo` replays recorded scenarios (shopping, workplace, email) as sessions marked "[Demo]". Rollbacks on demo sessions run in a local simulator: no network calls and no real accounts are touched. Compensation approval is only ever a named person typing their name and pressing a button.
+Open `http://127.0.0.1:8765/`. `#/demo` replays recorded scenarios (workplace, email) as sessions marked "[Demo]". Rollbacks on demo sessions run in a local simulator: no network calls and no real accounts are touched. Compensation approval is only ever a named person typing their name and pressing a button.
 
 To undo, call `/api/recovery/plan`, review the steps, then `/api/recovery/run` with the receipt.
 

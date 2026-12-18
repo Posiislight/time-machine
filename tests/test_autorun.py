@@ -262,6 +262,13 @@ class AutoRunTests(unittest.TestCase):
         status = self.go([{'explanation': 'Press Enter to submit the URL', 'action': {'action': 'key', 'text': 'Return'}}])
         self.assertEqual(status['steps'], 1)
 
+    def test_needs_human_only_when_waiting_on_a_person(self):
+        self.assertFalse(self.go([click()])['needs_human'])
+        for script, task in (([click('Pay now')], 'Open example.com'), ([click()], 'Enter my password on the site'),
+                             ([{'status': 'blocked', 'explanation': 'A login page is shown', 'action': None}], 'Open example.com')):
+            self.tearDown(); self.setUp()
+            self.assertTrue(self.go(script, task=task)['needs_human'], script)
+
     def test_unsupported_action_needs_approval(self):
         status = self.go([{'explanation': 'Open the terminal', 'action': {'action': 'open_app', 'text': 'terminal'}}])
         self.assertEqual(self.live.actions, [])

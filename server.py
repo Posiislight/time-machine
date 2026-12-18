@@ -25,6 +25,7 @@ from chat import Chat
 from compensations import Compensations
 from uiapi import UiApi
 from observed import ObservedStore
+from flashsale import FlashSale
 BASE=Path(__file__).resolve().parent
 if (BASE/'.env').exists():
     for line in (BASE/'.env').read_text(encoding='utf-8-sig').splitlines():
@@ -42,6 +43,28 @@ def sample():
     store.save_messages(r,store.messages(r)+[{'role':'assistant','content':'Sample fixture: this catalogue intentionally uses carton prices as unit prices. Select the imported-data checkpoint and branch to correct the assumption.'}])
     store.checkpoint(r,'Incorrect pricing · sample fixture');store.status(r,'review');return r
 
+_flash={}
+def flash():
+    """The flash-sale demo world, one per data folder. Its state lives in its own database file next to Time Machine's."""
+    key=str(store.root)
+    with guard:
+        if key not in _flash:_flash[key]=FlashSale(store.root,agent_pace=float(os.environ.get('FLASH_AGENT_PACE') or .45),rewind_pace=float(os.environ.get('FLASH_REWIND_PACE') or .5))
+        return _flash[key]
+def flash_get(path,q):
+    fs=flash();one=lambda k:q[k][0];opt=lambda k:q.get(k,[None])[0]
+    routes={'overview':lambda:fs.overview(),'app':lambda:fs.app(one('name')),'agent':lambda:fs.agent_status(),'timeline':lambda:{'events':fs.timeline(opt('branch'))},
+            'event':lambda:fs.event(one('id')),'checkpoints':lambda:{'checkpoints':fs.checkpoints(opt('branch'))},
+            'rewind/preview':lambda:fs.rewind_preview(one('branch'),one('checkpoint')),'rewind/status':lambda:{'rewind':fs.rewind_status(opt('id'))},
+            'branch':lambda:fs.branch_status(one('id')),'compare':lambda:fs.compare(),'policy':lambda:{'policy':fs.policy()}}
+    name=path[len('/api/fs/'):]
+    return routes[name]() if name in routes else None
+def flash_post(path,b):
+    fs=flash()
+    routes={'reset':lambda:fs.reset(),'agent/start':lambda:fs.agent_start(b.get('pace')),'human/damage':lambda:fs.human_damage(b.get('warehouse','EWR'),b.get('qty',5)),
+            'dispatcher/release':lambda:{'events':fs.dispatcher_release()},'rewind/start':lambda:fs.rewind_start(b['branch'],b['checkpoint'],b.get('receipt'),b.get('inject')),
+            'rewind/retry':lambda:fs.rewind_retry(b['id']),'branch/create':lambda:fs.branch_create(b['checkpoint']),'branch/run':lambda:fs.branch_run(b['branch'])}
+    name=path[len('/api/fs/'):]
+    return routes[name]() if name in routes else None
 def background(r):
     try: execute(store,r)
     except Exception as e: errors[r]=str(e)
@@ -120,6 +143,9 @@ class Handler(BaseHTTPRequestHandler):
             if u.path=='/api/patterns': return self.send(200,{'patterns':runtime()['patterns'].export()})
             if u.path=='/api/patterns/export': return self.send(200,runtime()['patterns'].export())
             if u.path=='/api/connections': return self.send(200,{'connections':connections.public(runtime()['conn'])})
+            if u.path.startswith('/api/fs/'):
+                found=flash_get(u.path,q)
+                return self.send(404,{'error':'Not found'}) if found is None else self.send(200,found)
             if u.path.startswith('/api/ui/'):
                 ui=runtime()['ui'];one=lambda k:q[k][0];sid=q.get('id',[''])[0]
                 routes={'/api/ui/sessions':lambda:ui.sessions(q.get('filter',[None])[0],q.get('q',[''])[0]),
@@ -152,6 +178,9 @@ class Handler(BaseHTTPRequestHandler):
             if size<1 or size>2_100_000:raise ValueError('Invalid request size')
             b=json.loads(self.rfile.read(size)); path=urlparse(self.path).path
             if not isinstance(b,dict): raise ValueError('Expected a JSON object')
+            if path.startswith('/api/fs/'):
+                found=flash_post(path,b)
+                return self.send(404,{'error':'Not found'}) if found is None else self.send(200,found)
             if path.startswith('/api/ui/'):
                 ui=runtime()['ui'];sid=b.get('session')
                 routes={'/api/ui/session/pause':lambda:ui.pause(sid),'/api/ui/session/resume':lambda:ui.resume(sid),
@@ -194,6 +223,10 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/live/capture': return self.send(200,Live().capture(b['computer']))
             if path=='/api/live/action':   # the session's own computer (agent or computer resource), recorded and settled like an agent step
                 return self.send(200,runtime()['ui'].live_action(b['session'],b['computer'],b['action'],b.get('description','Live computer input chosen by you')))
+            if path=='/api/live/viewer':
+                computer=runtime()['ui']._computer(b['session'])
+                if not computer:raise ValueError('This session has no computer')
+                return self.send(200,Live().viewer(computer))
             if path=='/api/live/suggest': return self.send(200,Live().suggest(b['computer'],b['task']))
             if path=='/api/effect/approve': runtime()['gate'].approve(b['session'],b['effect'],b['decision']); return self.send(200,{'ok':True})
             if path=='/api/effect/cancel': runtime()['gate'].cancel(b['session'],b['effect']); return self.send(200,{'ok':True})

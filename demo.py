@@ -45,8 +45,12 @@ def load():
     return json.loads(FILE.read_text(encoding='utf-8'))
 
 
+# Replaced by the flash-sale lab (#/lab). Still loadable by id, so existing sessions and tests keep working.
+HIDDEN = {'shopping'}
+
+
 def summaries():
-    return [{k: s[k] for k in SUMMARY} for s in load()]
+    return [{k: s[k] for k in SUMMARY} for s in load() if s['id'] not in HIDDEN]
 
 
 def play(sessions, branches, scenario_id, compensations=None):
