@@ -24,3 +24,7 @@ MEETING_*.md
 .env.*
 !.env.example
 *.sqlite3
+
+.vercel
+
+.vercel
