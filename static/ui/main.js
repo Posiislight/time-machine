@@ -27,4 +27,4 @@ route('/s/:id/irreversible', irreversibleScreen);
 route('/s/:id/branches', branchesScreen);
 route('/s/:id/compare/:a/:b', compareScreen);
 route('/_components', () => gallery());
-start(document.getElementById('view'), '/lab');
+start(document.getElementById('view'), '/sessions');

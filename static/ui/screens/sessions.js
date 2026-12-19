@@ -54,8 +54,8 @@ export async function sessionsScreen({ query }) {
       h('h2', null, 'No agent sessions yet'),
       h('p', { class: 'muted' }, 'Time Machine records what an AI agent does on a Maritime computer, shows what each action changed, and lets you rewind or undo it — then reads the app back to prove it worked. Actions that cannot be undone are kept and disclosed, never replayed.'),
       h('div', { class: 'fr-cards' },
-        start('film', 'Try a simulated scenario', 'Four scripted stories (shopping, workplace, irreversible action, recovery conflict), 2–3 minutes each. Nothing real is touched; checks are simulated.', 'Open demonstration mode', 'primary', '#/demo', chip('Simulated', 'warn', 'film')),
-        start('radio', 'Run a live task', 'An agent works on a real Maritime computer. Needs a Maritime key; uses real credit. Changes to the Northwind store can be undone and verified.', 'Start a live task', 'secondary', '#/demo', chip('Live', 'ok', 'radio'))));
+        start('film', 'Try a simulated scenario', 'Short scripted stories. Nothing real is touched; checks are simulated.', 'Open scenarios', 'primary', '#/demo', chip('Simulated', 'warn', 'film')),
+        start('radio', 'Run a live task', 'An agent works on a real Maritime computer. Needs a Maritime key; uses real credit. Changes to a connected store can be undone and verified.', 'Start a live task', 'secondary', '#/demo', chip('Live', 'ok', 'radio'))));
   }
 
   function setFilter(key) { state.filter = key; state.site = ''; load(); }

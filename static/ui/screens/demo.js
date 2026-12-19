@@ -6,6 +6,7 @@ import { setTop } from '../shell.js';
 import { chip, pill, button, reversibility, modal, notConnected } from '../components.js';
 import { go } from '../router.js';
 import { timelineNode } from '../components.js';
+import { taskTarget } from '../task_target.js';
 
 const LANE_Y = [40, 18];
 
@@ -41,14 +42,23 @@ function card(n, scenario, onPlay) {
 function demoNav() {
   const item = (name, label, on, href) => h('a', { class: ['nav-item', on && 'active'], href }, icon(name, 14, on ? '#fff' : null), h('span', { class: 'nav-label' }, label));
   return h('nav', { class: 'left-nav', 'aria-label': 'Sessions' },
-    item('layers', 'All sessions', false, '#/sessions'), item('circle-play', 'Demonstration mode', true, '#/demo'), item('archive', 'Archived', false, '#/sessions?filter=archived'),
+    item('layers', 'All sessions', false, '#/sessions'), item('circle-play', 'New session', true, '#/demo'), item('archive', 'Archived', false, '#/sessions?filter=archived'),
     h('div', { class: 'nav-spacer' }),
     h('div', { class: 'note-card' }, h('div', { class: 't' }, icon('film', 13, 'var(--warn)'), 'Simulated'),
-      h('p', null, 'Scenarios are scripted, not recordings of a real agent. No website, computer or account is touched, and every check is simulated.')));
+      h('p', null, 'The scripted scenarios are not recordings of a real agent. No website, computer or account is touched, and every check is simulated.')));
 }
 
-function customTask(configured) {
-  const input = h('input', { type: 'text', placeholder: 'Describe what the agent should do — e.g. “add three monitors to a cart on northwind-supply.com”', 'aria-label': 'Task for a live agent', disabled: !configured });
+/** Ready-made tasks for the connected shop, worded like tasks the agent has already completed on it. */
+const EXAMPLES = [
+  ['Change one price', shop => `Open ${shop} and change one price: Burr Grinder to 128.00, then save. Change nothing else.`],
+  ['Discount three products (one price is wrong)', shop => `Open ${shop} and change three product prices: Pour-over Kettle to 71.10, Burr Grinder to 116.10, Espresso Machine to 31.41. `
+    + 'The list shows them in that order: click the first one, Pour-over Kettle. For each product: triple-click the number in its Price box and give the new number as the text of that same triple_click action '
+    + '(it selects the number and types over it in one step). An "Unsaved changes" bar then appears at the top of the page: click its Save button, and wait until it is saved. '
+    + 'Then click the down arrow at the top right of the page to go to the next product. Change nothing else.'],
+];
+
+function customTask(configured, shop) {
+  const input = h('input', { type: 'text', placeholder: shop ? 'Describe what the agent should do, e.g. “make the burr grinder 5 dollars cheaper”' : 'Describe what the agent should do', 'aria-label': 'Task for a live agent', disabled: !configured });
   const error = h('span', { class: 'inline-error' });
   let starting = false;   // a double click must never create a second computer and session
   const start = button('Start live task', { kind: 'primary', icon: 'play', disabled: !configured, onClick: () => {
@@ -56,6 +66,7 @@ function customTask(configured) {
     const task = input.value.trim();
     if (!task) { error.textContent = 'Describe the task first.'; return; }
     error.textContent = '';
+    const target = taskTarget(task, shop), onShop = !!shop && target === shop;
     let dialog = null;
     const confirm = { label: 'Start live task', kind: 'primary', onClick: async () => {
         if (starting) return false;
@@ -63,10 +74,10 @@ function customTask(configured) {
         start.disabled = true;
         dialog.setActions([{ label: 'Cancel', disabled: true }, { label: 'Starting…', kind: 'primary', disabled: true }]);
         try {
-          const computer = await post('/api/live/create', { user: 'time-machine-' + Date.now().toString(36), os: 'linux', reuse: true, task });
+          const computer = await post('/api/live/create', { user: 'time-machine-' + Date.now().toString(36), os: 'linux', reuse: true, task: target || task });
           const id = computer.id || computer.computerId || computer.computer_id;
           if (!id) throw new Error('Maritime returned no computer ID');
-          const created = await post('/api/session/task', { title: task, computer: id });
+          const created = await post('/api/session/task', { title: task, computer: id, ...(target ? { target } : {}) });
           const notes = computer.reused && computer.note ? [computer.note] : [];
           try { await post('/api/ui/autorun/start', { session: created.id, task }); }
           catch (e) { notes.push('The agent did not start: ' + e.message + ' The session is open; nothing has run on the computer.'); }
@@ -74,19 +85,25 @@ function customTask(configured) {
           go('/s/' + created.id);
         } catch (e) { error.textContent = e.message; starting = false; start.disabled = !configured; }
     } };
-    dialog = modal('Start a live task?', h('p', null, 'This starts a Maritime computer and uses real credit. The agent then works on the task by itself. Time Machine records every action; changes to apps it has a probe for (the Northwind store and your Shopify store) can be undone and read back. Steps that look risky stop and wait for your approval.'), [{ label: 'Cancel' }, confirm]);
+    dialog = modal('Start a live task?', h('div', null,
+      h('p', null, onShop ? 'The agent will work on the connected Shopify store. You can rewind product titles, prices and status afterwards. For another website, put its address in the task.'
+        : 'The agent will work on ' + (target || 'a Maritime computer') + '. Time Machine shows every step. Only changes in the connected Shopify store can be rewound.'),
+      h('p', null, 'It runs on a real Maritime computer and uses real credit. Steps that look risky stop and wait for your approval.')), [{ label: 'Cancel' }, confirm]);
   } });
   return h('section', { class: 'custom' },
-    h('div', { class: 'custom-head' }, h('div', { class: 't' }, icon('zap', 15, 'var(--ok)'), 'Start a custom agent task'), chip('Live · uses real credit', 'ok', 'radio')),
-    h('p', null, 'Runs on a Maritime machine with a fresh browser. Time Machine records every action so you can rewind it.'),
+    h('div', { class: 'custom-head' }, h('div', { class: 't' }, icon('zap', 15, 'var(--ok)'), 'Start a live agent task'), chip('Live · uses real credit', 'ok', 'radio')),
+    h('p', null, shop ? 'A real agent works on a Maritime computer. You can rewind what it changes in the connected Shopify store (product titles, prices and status). For another website, include its address: you see the history there, but cannot undo it.'
+      : 'A real agent works on a Maritime computer. No Shopify store is connected, so you may see the history but not be able to undo changes.'),
     configured ? h('div', { class: 'custom-row' }, h('label', { class: 'prompt' }, icon('sparkles', 14), input), start)
       : h('div', { class: 'custom-row', style: 'border:1px solid var(--line);border-radius:8px' }, notConnected('Add a Maritime key in Settings')),
+    configured && shop ? h('div', { class: 'examples' }, h('span', null, 'Try one:'),
+      EXAMPLES.map(([label, text]) => button(label, { size: 'sm', onClick: () => { input.value = text(shop); error.textContent = ''; input.focus(); } }))) : null,
     error,
-    h('div', { class: 'notes' }, h('span', null, icon('shield-check', 12), 'Sandboxed browser'), h('span', null, icon('lock', 12), 'Risky-looking steps wait for your approval')));
+    h('div', { class: 'notes' }, h('span', null, icon('shield-check', 12), 'Runs on Maritime, not on your computer'), h('span', null, icon('lock', 12), 'Risky-looking steps wait for your approval')));
 }
 
 export async function demoScreen() {
-  setTop({ title: 'Demonstration mode', status: 'idle', statusPill: pill('Simulated scenarios', 'warn')});
+  setTop({ title: 'New session', status: 'idle' });
   const [data, app] = await Promise.all([get('/api/ui/demo/scenarios'), appState()]);
   const error = h('p', { class: 'inline-error' });
   const onPlay = async (scenario, button) => {
@@ -97,14 +114,16 @@ export async function demoScreen() {
   };
   return h('div', { class: 'screen' }, demoNav(),
     h('div', { class: 'demo-page' },
-      h('div', null, h('h1', null, 'Try Time Machine on a scripted scenario'),
-        h('p', { class: 'lede' }, 'Each scenario is a hand-written script of what an agent might do, played through the same recovery screens. It is not a recording of a real agent: no website is contacted and every check is simulated. To see real evidence, start a live task below or open a real session.')),
+      h('div', null, h('h1', null, 'New session'),
+        h('p', { class: 'lede' }, 'Give a real agent a task, watch each step it takes, then rewind what it changed.')),
+      customTask(!!app.maritimeConfigured, app.shop),
+      h('div', null, h('h2', { class: 'demo-h2' }, 'Or try a scripted scenario'),
+        h('p', { class: 'lede' }, 'These are hand-written scripts, not a real agent. No website is contacted and every check is simulated.')),
       h('section', { class: 'custom' },
-        h('div', { class: 'custom-head' }, h('div', { class: 't' }, icon('store', 15, 'var(--ok)'), 'Flash-sale lab: five apps, one rewind'), chip('Main demo · simulated', 'warn', 'film')),
+        h('div', { class: 'custom-head' }, h('div', { class: 't' }, icon('store', 15, 'var(--ok)'), 'Flash-sale lab: five apps, one rewind'), chip('Simulated', 'warn', 'film')),
         h('p', null, 'An agent wrecks a sale across five connected commerce apps. Rewind it, keep the warehouse change a person made, and run it correctly.'),
-        h('a', { class: 'btn btn-md btn-primary', href: '#/lab', 'data-testid': 'open-lab' }, 'Open the flash-sale lab')),
+        h('a', { class: 'btn btn-md btn-secondary', style: { alignSelf: 'flex-start' }, href: '#/lab', 'data-testid': 'open-lab' }, 'Open the flash-sale lab')),
       h('div', { class: 'cards' }, data.scenarios.map((sc, i) => card(i + 1, sc, onPlay))), error,
-      customTask(!!app.maritimeConfigured),
       h('div', { class: 'legend-row' },
         h('span', null, chip('Simulated', 'warn', 'film'), 'scripted, nothing real changes, checks are simulated'), h('span', null, chip('Live', 'ok', 'radio'), 'real Maritime computer, real side effects, real read-back'))));
 }

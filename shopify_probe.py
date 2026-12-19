@@ -5,6 +5,7 @@ write_products and read_orders scopes. Orders, and products the agent created, a
 """
 import concurrent.futures
 import json
+import os
 import re
 import threading
 import time
@@ -49,6 +50,17 @@ def shop_name(text):
     if not SHOP.fullmatch(name):
         raise ValueError('SHOPIFY_STORE must be your shop name, such as my-shop or my-shop.myshopify.com')
     return name
+
+
+def products_url(env=None):
+    """The connected shop's products page, for the example tasks; None unless all three keys are there, as nothing could be undone without them."""
+    env = os.environ if env is None else env
+    if not all(str(env.get(k) or '').strip() for k in ('SHOPIFY_STORE', 'SHOPIFY_CLIENT_ID', 'SHOPIFY_CLIENT_SECRET')):
+        return None
+    try:
+        return f"https://admin.shopify.com/store/{shop_name(env['SHOPIFY_STORE'])}/products"
+    except ValueError:
+        return None
 
 
 COMPUTER_USER = 'shopify-demo'   # Maritime keeps one computer per user name: the one a person signed in to Shopify on

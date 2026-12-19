@@ -60,5 +60,5 @@ export function listNav({ active = 'all', counts = null, websites = [], onFilter
     websites.map(w => item('globe', w.host, w.count, activeSite === w.host, () => onSite && onSite(activeSite === w.host ? '' : w.host), 'site')),
     h('div', { class: 'nav-spacer' }),
     h('button', { type: 'button', class: ['demo-card', demoActive && 'active'], on: { click: () => { location.hash = '#/demo'; } } }, icon('circle-play', 14, 'var(--warn)'),
-      h('span', { class: 'demo-card-text' }, h('strong', null, 'Demonstration mode'), h('small', null, 'Simulated scenarios'))));
+      h('span', { class: 'demo-card-text' }, h('strong', null, 'Scenarios'), h('small', null, 'Simulated scenarios'))));
 }

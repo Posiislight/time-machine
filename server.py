@@ -159,7 +159,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if u.path=='/api/state':
                 r=q.get('run',[''])[0]
-                return self.send(200,{'runs':store.list_runs(),'token':token,'configured':bool(os.environ.get('OPENROUTER_API_KEY')),'maritimeConfigured':bool(os.environ.get('MARITIME_API_KEY')),'model':os.environ.get('OPENROUTER_MODEL','z-ai/glm-5.3-flash'),'checkpoints':store.checkpoints(r) if r else [],'files':store.files(r) if r else [],'messages':store.messages(r) if r else [],'error':errors.get(r),'active':r in active})
+                return self.send(200,{'runs':store.list_runs(),'token':token,'configured':bool(os.environ.get('OPENROUTER_API_KEY')),'maritimeConfigured':bool(os.environ.get('MARITIME_API_KEY')),'shop':shopify_probe.products_url(),'model':os.environ.get('OPENROUTER_MODEL','z-ai/glm-5.3-flash'),'checkpoints':store.checkpoints(r) if r else [],'files':store.files(r) if r else [],'messages':store.messages(r) if r else [],'error':errors.get(r),'active':r in active})
             if u.path=='/api/diff': return self.send(200,{'changes':compare(store,q['run'][0],q['checkpoint'][0])})
             if u.path=='/api/sessions': return self.send(200,{'sessions':Sessions(store).list()})
             if u.path=='/api/session':

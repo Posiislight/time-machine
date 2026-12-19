@@ -4,7 +4,7 @@ from unittest import mock
 
 import probes
 from fake_shopify import FakeShopify
-from shopify_probe import COMPUTER_USER, ShopifyProbe, computer_user
+from shopify_probe import COMPUTER_USER, ShopifyProbe, computer_user, products_url
 
 PRICE = 'shopify:variant:101:201:espresso-machine:price'
 
@@ -104,6 +104,13 @@ class ShopifyProbeTests(unittest.TestCase):
             self.assertIsInstance(probes.registry()['shopify'], ShopifyProbe)
         with mock.patch.dict(os.environ, {**env, 'SHOPIFY_CLIENT_SECRET': ''}):
             self.assertNotIn('shopify', probes.registry())
+
+    def test_example_tasks_get_the_shop_page_only_when_the_shop_is_fully_connected(self):
+        env = {'SHOPIFY_STORE': 'my-shop.myshopify.com', 'SHOPIFY_CLIENT_ID': 'i', 'SHOPIFY_CLIENT_SECRET': 's'}
+        self.assertEqual(products_url(env), 'https://admin.shopify.com/store/my-shop/products')
+        for missing in env:
+            self.assertIsNone(products_url({**env, missing: ' '}))
+        self.assertIsNone(products_url({**env, 'SHOPIFY_STORE': 'not a shop!'}))
 
 
 if __name__ == '__main__':
