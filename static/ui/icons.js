@@ -15,7 +15,6 @@ const ICONS = {
   'git-branch-plus': [p('M6 3v12'), p('M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z'), p('M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z'), p('M15 6a9 9 0 0 0-9 9'), p('M18 15v6'), p('M21 18h-6')],
   'chevrons-up-down': [p('m7 15 5 5 5-5'), p('m7 9 5-5 5 5')],
   'search': [c(11, 11, 8), p('m21 21-4.3-4.3')],
-  'settings-2': [p('M20 7h-9'), p('M14 17H5'), c(17, 17, 3), c(7, 7, 3)],
   'list-filter': [p('M3 6h18'), p('M7 12h10'), p('M10 18h4')],
   'panel-left-close': [r(3, 3, 18, 18, 2), p('M9 3v18'), p('m16 15-3-3 3-3')],
   'rotate-ccw': [p(ARC), p('M3 3v5h5')],

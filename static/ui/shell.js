@@ -1,7 +1,7 @@
 // Top bar and the left navigation used by the list screens.
 import { h, mount } from './dom.js';
 import { icon } from './icons.js';
-import { pill, iconButton, statusBadge, button } from './components.js';
+import { pill, statusBadge, button } from './components.js';
 import { appState } from './api.js';
 
 let top = null;
@@ -36,10 +36,7 @@ export function setTop(options = {}) {
     h('span', null, connection.configured ? 'Maritime · connected' : 'Maritime · not connected'));
   mount(top,
     h('div', { class: 'top-left' }, brand, h('span', { class: 'top-sep' }), crumb, statusPill || (simulated && status === 'simulated' ? null : statusBadge(status)), kind, mode ? pill(mode, 'warn') : null),
-    h('div', { class: 'top-right' }, branchButton, link,
-      iconButton('search', { title: 'Search sessions (/)', onClick: () => { const f = document.querySelector('[data-search]'); if (f) f.focus(); } }),
-      h('a', { class: 'icon-btn', href: '/classic', title: 'Settings — opens the classic dashboard (keys and connections)', 'aria-label': 'Settings', style: { width: '28px', height: '28px' } }, icon('settings-2', 15)),
-      h('span', { class: 'avatar' }, 'TM')));
+    h('div', { class: 'top-right' }, branchButton, link));
 }
 
 /** Left navigation for the list screens. active: 'all'|'running'|'attention'|'archived'|'demo'. */
