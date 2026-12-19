@@ -15,6 +15,18 @@ function hostAndPath(resource) {
   try { const u = new URL(resource); return [u.host, u.pathname + (u.search || '')]; } catch (_) { return [String(resource || ''), '']; }
 }
 
+/** What "roll forward" would put back from the chosen step: that step if it was undone, otherwise every undone step
+ *  before it. null when there is none. */
+export function rollForwardOffer(effects, index) {
+  const undone = effects.map((e, i) => ({ id: e.id, i })).filter(x => effects[x.i].status === 'undone');
+  const own = undone.find(x => x.i === index);
+  if (own) return { ids: [own.id], label: `Put back #${pad(index + 1)} (roll forward)` };
+  const before = undone.filter(x => x.i < index);
+  if (!before.length) return null;
+  const what = before.length > 2 ? `${before.length} steps` : before.map(x => '#' + pad(x.i + 1)).join(' and ');
+  return { ids: before.map(x => x.id), label: 'Roll forward: put back ' + what };
+}
+
 /** Evidence rows from a verification record: [{key, expected, actual, ok}] or a plain object. */
 function checks(record) {
   const detail = record.detail;
@@ -95,13 +107,15 @@ export function inspector(ctx) {
   const act = (glyph, label, onClick, opts = {}) => h('button', { type: 'button', class: ['act-btn', opts.primary && 'primary'], disabled: !!opts.disabled, on: { click: onClick }, title: opts.title || null },
     glyph === 'diamond' ? h('span', { class: 'ckpt-diamond', style: 'width:9px;height:9px' }) : icon(glyph, opts.primary ? 14 : 13, opts.disabled ? 'var(--tx-3)' : null), h('span', null, label));
   const readOnly = detail.reversibility === 'read-only';
-  const undone = detail.raw && detail.raw.status === 'undone';
+  const undone = effect.status === 'undone';
+  const ahead = nav.forward ? rollForwardOffer(effects, index) : null;
   const foot = h('div', { class: 'insp-foot' },
-    undone && nav.forward ? act('redo-2', `Put back #${number} (roll forward)`, nav.forward, { primary: true })
+    ahead ? act('redo-2', ahead.label, () => nav.forward(ahead.ids), { primary: true }) : null,
+    undone && nav.forward ? null
     : readOnly ? h('div', { class: 'why nothing-to-undo' }, icon('eye', 13), h('span', null, 'This step changed nothing itself, so there is nothing to undo.'))
       : detail.reversibility === 'irreversible'
-        ? act('lock', 'Compensation options for #' + number, nav.irreversible, { primary: true })
-        : act('eye', `Preview rollback of #${number}${dependents.length ? ` and ${dependents.length} dependent${dependents.length === 1 ? '' : 's'}` : ''}`, nav.rollback, { primary: true }),
+        ? act('lock', 'Compensation options for #' + number, nav.irreversible, { primary: !ahead })
+        : act('eye', `Preview rollback of #${number}${dependents.length ? ` and ${dependents.length} dependent${dependents.length === 1 ? '' : 's'}` : ''}`, nav.rollback, { primary: !ahead }),
     h('div', { class: 'pair' }, act('diamond', checkpoint ? `Inspect checkpoint C${checkpoint.ordinal}` : 'No checkpoint before this', nav.checkpoint, { disabled: !checkpoint }),
       act('columns-2', 'Compare states', nav.compare)),
     h('div', { class: 'pair' }, act('git-branch-plus', 'Rewind & branch', nav.rewind, { disabled: !checkpoint, title: checkpoint ? '' : 'Needs a checkpoint before this action' }),

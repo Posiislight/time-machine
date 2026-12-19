@@ -27,6 +27,8 @@ def default_request(method, url, body=None, headers=None):
 
 class StoreProbe(probes.ProbeAdapter):
     source = 'store'
+    label = 'Northwind Supply'
+    everything = EVERYTHING
 
     def __init__(self, base_url, token, request=None):
         self.base, self.token, self.request = base_url.rstrip('/'), token, request or default_request

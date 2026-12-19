@@ -1,0 +1,28 @@
+# Render: the always-on server with a permanent disk. Put keys in Render's Environment page, never here.
+services:
+  - type: web
+    name: time-machine
+    runtime: python
+    plan: starter            # disks need a paid plan; the free plan also sleeps
+    branch: feature/hosted
+    autoDeployTrigger: "off" # a deploy restarts the server and would cut off a running agent
+    buildCommand: python -m compileall -q *.py flashsale store
+    startCommand: python server.py
+    healthCheckPath: /healthz
+    disk:
+      name: time-machine-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: TIME_MACHINE_HOSTED
+        value: "1"
+      - key: TIME_MACHINE_DATA
+        value: /var/data
+      - key: TIME_MACHINE_PASSWORD
+        generateValue: true
+      - key: TIME_MACHINE_TOKEN
+        generateValue: true

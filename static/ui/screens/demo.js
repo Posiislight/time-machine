@@ -63,7 +63,7 @@ function customTask(configured) {
         start.disabled = true;
         dialog.setActions([{ label: 'Cancel', disabled: true }, { label: 'Starting…', kind: 'primary', disabled: true }]);
         try {
-          const computer = await post('/api/live/create', { user: 'time-machine-' + Date.now().toString(36), os: 'linux', reuse: true });
+          const computer = await post('/api/live/create', { user: 'time-machine-' + Date.now().toString(36), os: 'linux', reuse: true, task });
           const id = computer.id || computer.computerId || computer.computer_id;
           if (!id) throw new Error('Maritime returned no computer ID');
           const created = await post('/api/session/task', { title: task, computer: id });
@@ -74,7 +74,7 @@ function customTask(configured) {
           go('/s/' + created.id);
         } catch (e) { error.textContent = e.message; starting = false; start.disabled = !configured; }
     } };
-    dialog = modal('Start a live task?', h('p', null, 'This starts a Maritime computer and uses real credit. The agent then works on the task by itself. Time Machine records every action; changes to apps it has a probe for (today: the Northwind store) can be undone and read back. Steps that look risky stop and wait for your approval.'), [{ label: 'Cancel' }, confirm]);
+    dialog = modal('Start a live task?', h('p', null, 'This starts a Maritime computer and uses real credit. The agent then works on the task by itself. Time Machine records every action; changes to apps it has a probe for (the Northwind store and your Shopify store) can be undone and read back. Steps that look risky stop and wait for your approval.'), [{ label: 'Cancel' }, confirm]);
   } });
   return h('section', { class: 'custom' },
     h('div', { class: 'custom-head' }, h('div', { class: 't' }, icon('zap', 15, 'var(--ok)'), 'Start a custom agent task'), chip('Live · uses real credit', 'ok', 'radio')),

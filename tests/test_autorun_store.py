@@ -114,7 +114,7 @@ class AutoRunStoreTests(unittest.TestCase):
         self.assertTrue(status['done'])
         effects = self.effects()
         self.assertEqual([(e['status'], undo.classify(e), e['changed'], e['category']) for e in effects],
-                         [('completed', 'read-only', {}, 'read'), ('completed', 'read-only', {}, 'update')])
+                         [('completed', 'read-only', None, 'read'), ('completed', 'read-only', {}, 'update')])   # a scroll is not read against the store
         evidence = [json.loads(x['detail'])['evidence'] for x in self.sessions.state(self.sid)['events'] if x['kind'] == 'reconciled']
         self.assertIn('cart, outbox, orders, payments', evidence[-1])
         self.assertIn('store.test', evidence[-1])
@@ -192,8 +192,8 @@ class AutoRunStoreTests(unittest.TestCase):
         status = self.go([step('Scroll down', action='scroll', scroll_direction='down'), DONE])
         self.assertEqual(status['steps'], 1)
         [e] = self.effects()
-        self.assertEqual((e['status'], e['probe']), ('unknown', None))
-        self.assertEqual(len([t for t in self.system() if 'unverified' in t]), 1)
+        self.assertEqual((e['status'], e['probe']), ('completed', None))   # a scroll cannot change the store, so it is not read: an unreachable store does not matter
+        self.assertEqual(len([t for t in self.system() if 'unverified' in t]), 0)
 
     def test_same_click_without_any_store_change_three_times_stops(self):
         status = self.go([step('Click Update quantity', target='Update quantity', action='left_click', coordinate=[3, 3])] * 5)

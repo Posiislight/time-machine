@@ -42,6 +42,19 @@ class Recorder:
             raise ValueError('Action not found')
         return effect
 
+    def _settled(self, sid, eid, adapter, probe, before, after, wait, reads=8):
+        for _ in range(reads):
+            self.sleep(wait)
+            try:
+                again = probes.check_size(adapter.read(probe.get('target')))
+            except Exception as error:   # keep what was seen; the undo compares with the store again before it writes
+                self.sessions.record(sid, 'settle_failed', {'id': eid, 'error': str(error)})
+                break
+            if again == after:
+                break
+            after = again
+        return after, probes.changed_keys(before, after)
+
     def settle(self, sid, eid, attempts=3, wait=2.0):
         effect = self._effect(sid, eid)
         probe = effect.get('probe')
@@ -59,9 +72,13 @@ class Recorder:
                 after = probes.check_size(adapter.read(probe.get('target')))
             except Exception as error:
                 self.sessions.record(sid, 'settle_failed', {'id': eid, 'error': str(error)})
+                if i < attempts - 1:   # one throttled or dropped read is not the end: look again
+                    continue
                 raise
             changed = probes.changed_keys(before, after)
             if changed:
+                if attempts > 1:   # one save can reach the store in parts (a name, then its price): read until it stops changing
+                    after, changed = self._settled(sid, eid, adapter, probe, before, after, wait)
                 break
         if not changed:
             if effect['status'] == 'pending':

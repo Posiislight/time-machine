@@ -4,6 +4,7 @@ let tokenPromise = null;
 async function parse(response) {
   let body = null;
   try { body = await response.json(); } catch (_) { /* not JSON */ }
+  if (response.status === 401) location.assign('/login');   // hosted only: the sign-in expired
   if (!response.ok) throw new Error((body && body.error) || ('Request failed (' + response.status + ')'));
   return body;
 }

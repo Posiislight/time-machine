@@ -226,10 +226,12 @@ class AutoRunTests(unittest.TestCase):
 
     def test_typing_into_a_secret_field_is_stopped_whatever_the_text(self):
         for why, label, kind, text in (('Type it', 'Card number', 'type', 'x'), ('Type hunter2 in the password field', '', 'type', 'hunter2'),
-                                       ('Enter the security code', 'Code', 'type', '123'), ('Press h', 'Password', 'key', 'h')):
+                                       ('Enter the security code', 'Code', 'type', '123'), ('Press h', 'Password', 'key', 'h'),
+                                       ('Replace it', 'Password', 'triple_click', 'hunter2')):
             self.assertTrue(fills_secret({'action': kind, 'text': text}, why, label), why)
         for why, label, kind, text in (('Type the query', 'Search', 'type', 'password managers'), ('Press Tab to reach the password field', '', 'key', 'Tab'),
-                                       ('Type the name of the gift cards', 'Product', 'type', 'gift cards')):
+                                       ('Type the name of the gift cards', 'Product', 'type', 'gift cards'),
+                                       ('Type the new price', 'Price', 'triple_click', '24.43'), ('Select the text', 'Password', 'triple_click', '')):
             self.assertFalse(fills_secret({'action': kind, 'text': text}, why, label), why)
 
     def test_handback_continues_without_running_the_step(self):

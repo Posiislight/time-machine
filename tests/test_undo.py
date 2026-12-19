@@ -89,7 +89,7 @@ class UndoTests(unittest.TestCase):
         reads = self.probe.read
         def drifting(target):
             snapshot = reads(target)
-            if self.probe.reads > 4:   # 2 recording, 2 previews, then the walk's re-read
+            if self.probe.reads > 5:   # 3 recording, 2 previews, then the walk's re-read
                 snapshot['store:cart:item:paper:qty'] = 50
             return snapshot
         self.probe.read = drifting

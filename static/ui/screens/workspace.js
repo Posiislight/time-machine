@@ -6,6 +6,7 @@ import { setTop } from '../shell.js';
 import { go, setQuery } from '../router.js';
 import { chip, reversibility, checkpointTag, button, iconButton, segmented, kbd, emptyState, notConnected, timeline, nowIndex, diffRows, rewindText } from '../components.js';
 import { inspector } from './inspector.js';
+import { panelLayout } from '../splitter.js';
 
 const pad = n => String(n).padStart(2, '0');
 const clip = (text, n) => { const s = String(text || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
@@ -125,7 +126,7 @@ export async function workspaceScreen({ params, query }) {
     h('span', { class: 'act-main' },
       h('span', { class: 'act-line' }, h('span', { class: 'act-title', title: e.description }, e.title || e.description),
         h('span', { class: 'act-hover' },
-          iconButton('scan-search', { box: 22, size: 13, outline: true, title: 'Inspect', onClick: ev => { ev.stopPropagation(); select(e.id); } }),
+          iconButton('scan-search', { box: 22, size: 13, outline: true, title: 'Inspect', onClick: ev => { ev.stopPropagation(); layout.expand('insp'); select(e.id); } }),
           e.reversibility === 'read-only' ? null : iconButton('undo-2', { box: 22, size: 13, outline: true, title: 'Preview rollback', onClick: ev => { ev.stopPropagation(); go(path('/rollback', { effects: e.id })); } })),
         h('span', { class: 'act-time' }, queued(e) ? 'queued' : e.time)),
       h('span', { class: 'act-meta' }, h('span', null, '#' + pad(i + 1)), h('span', { class: 'tool' }, e.tool), reversibility(e.reversibility), e.status === 'undone' ? chip('rolled back', 'warn', 'undo-2') : null, e.checkpoint ? checkpointTag(e.checkpoint) : null)));
@@ -174,10 +175,16 @@ export async function workspaceScreen({ params, query }) {
   const stage = h('div', { class: 'ws-stage' });
   const askSlot = h('div', { class: 'outcome-slot' });
   const bannerSlot = h('div', { class: 'outcome-slot' });
-  const stageBody = h('div', { style: 'flex:1;min-height:0;display:flex;flex-direction:column' });
+  const stageBody = h('div', { class: 'stage-body' });
   const chatSlot = h('div', { class: 'chat' });
   const tlSlot = h('div', { class: 'tl-wrap' });
   const inspectorSlot = h('div', { style: 'display:contents' });
+  const focusSlot = h('div', { style: 'display:flex' });
+  const layout = panelLayout({ hist: () => history, insp: () => inspectorSlot.firstElementChild, tl: () => tlSlot, chat: () => chatSlot }, { onChange: () => renderFocus() });
+  function renderFocus() {
+    const on = layout.focused();
+    mount(focusSlot, iconButton(on ? 'minimize-2' : 'maximize-2', { box: 26, size: 14, outline: true, title: on ? 'Restore the panels' : 'Expand live view', onClick: layout.toggleFocus }));
+  }
 
   async function control(kind) {
     try { await post('/api/ui/session/' + kind, { session: id }); await refresh(true); } catch (e) { window.alert(e.message); }
@@ -213,6 +220,7 @@ export async function workspaceScreen({ params, query }) {
     const full = text ? text.map(n => n && n.textContent || '').join(' ').trim() : '';
     mount(stateSlot, h('div', { class: 'agent-state', title: full || null }, text),
       h('span', { class: 'tb-sep' }),
+      focusSlot,
       h('div', { class: 'ctl' },
         button(running ? 'Pause' : 'Resume', { size: 'sm', icon: running ? 'pause' : 'play', disabled: !!noControl, title: noControl, onClick: () => control(running ? 'pause' : 'resume') }),
         button('Stop', { size: 'sm', icon: 'square', disabled: !!noControl || c.state === 'stopped', title: noControl, onClick: () => control('stop') })));
@@ -222,11 +230,11 @@ export async function workspaceScreen({ params, query }) {
 
   const toolbar = h('div', { class: 'ws-toolbar' }, modeSlot, stateSlot);
 
-  function browserFrame({ hist, banner, url, rest, chipEl, body, dark }) {
-    return h('div', { class: ['browser', hist && 'hist'] },
+  function browserFrame({ hist, banner, url, rest, chipEl, body, dark, tools }) {
+    return h('div', { class: ['browser', hist && 'hist', tools && 'live'] },
       banner || null,
       h('div', { class: 'chrome' },
-        h('div', { class: 'nav' }, iconButton('arrow-left', { box: 24, size: 14, disabled: true }), iconButton('arrow-right', { box: 24, size: 14, disabled: true }), iconButton('rotate-cw', { box: 24, size: 13, disabled: true })),
+        tools || h('div', { class: 'nav' }, iconButton('arrow-left', { box: 24, size: 14, disabled: true }), iconButton('arrow-right', { box: 24, size: 14, disabled: true }), iconButton('rotate-cw', { box: 24, size: 13, disabled: true })),
         h('div', { class: 'url' }, icon(hist ? 'history' : 'lock', 12, hist ? 'var(--info)' : null), h('span', null, url, h('span', { class: 'rest' }, rest || '')), h('span', { class: 'grow' }), chipEl),
         h('div', { class: 'vm' }, h('span', null, 'Maritime VM'))),
       h('div', { class: ['viewport', dark && 'dark'] }, body));
@@ -309,14 +317,15 @@ export async function workspaceScreen({ params, query }) {
     const liveChip = S.data.recovering ? chip('rolling back', 'info', 'loader-circle') : S.data.forwarding ? chip('rolling forward', 'info', 'loader-circle')
       : r && r.kind === 'forward' ? chip(r.checkpoint ? 'forward to ' + r.checkpoint : 'rolled forward', 'ok', 'redo-2')
         : r ? chip(r.checkpoint ? 'rewound to ' + r.checkpoint : 'rolled back', 'warn', 'history') : chip('live', 'ok', 'radio');
-    const inner = !f ? h('div', { class: 'browser' }, liveRibbon(), h('div', { class: 'not-connected' }, icon('loader-circle', 18), h('span', null, 'Connecting…')))
-      : !f.connected ? h('div', { class: 'browser' }, liveRibbon(), notConnected(f.reason))
-        : browserFrame({ url: f.stale ? 'live view (computer idle, last picture)' : 'live view', chipEl: f.stale ? chip('computer idle', 'warn', 'history') : liveChip, banner: liveRibbon(),
-          body: h('img', { alt: 'Live view of the agent computer', src: 'data:' + f.mime + ';base64,' + f.image }) });
-    const bar = h('div', { class: 'live-bar' }, button(S.reloading ? 'Reloading…' : 'Reload live view', { size: 'sm', icon: 'rotate-cw', disabled: S.reloading || S.data.computer === false, onClick: reload,
+    // Reload sits in the browser's own bar, so it costs the computer screen no height.
+    const reloadTools = () => h('div', { class: 'live-bar' }, button(S.reloading ? 'Reloading…' : 'Reload live view', { size: 'sm', icon: 'rotate-cw', disabled: S.reloading || S.data.computer === false, onClick: reload,
       title: 'Reloads the page in the agent browser so it shows the current state of the site' }),
       S.reloadMsg ? h('span', { class: 'live-msg tone-' + S.reloadMsg.tone }, S.reloadMsg.text) : null);
-    return h('div', { class: 'live-wrap' }, bar, inner);
+    const inner = !f ? h('div', { class: 'browser' }, liveRibbon(), h('div', { class: 'not-connected' }, icon('loader-circle', 18), h('span', null, 'Connecting…')))
+      : !f.connected ? h('div', { class: 'browser' }, liveRibbon(), notConnected(f.reason))
+        : browserFrame({ url: f.stale ? 'live view (computer idle, last picture)' : 'live view', chipEl: f.stale ? chip('computer idle', 'warn', 'history') : liveChip, banner: liveRibbon(), dark: true, tools: reloadTools(),
+          body: h('img', { alt: 'Live view of the agent computer', src: 'data:' + f.mime + ';base64,' + f.image }) });
+    return h('div', { class: 'live-wrap' }, f && f.connected ? null : reloadTools(), inner);
   }
 
   function renderStage() {
@@ -449,7 +458,9 @@ export async function workspaceScreen({ params, query }) {
   }
 
   function renderChat() {
-    const log = S.data.chat.slice(-4);
+    const log = S.data.chat.slice(-50);
+    const old = chatSlot.querySelector('.chat-log');
+    const keep = old && old.scrollTop + old.clientHeight < old.scrollHeight - 4 ? old.scrollTop : null;   // the reader scrolled up
     const help = S.help || (S.auto.needs_human && !S.auto.running ? S.auto.reason : null);
     mount(chatSlot,
       log.length ? h('div', { class: 'chat-log' }, log.map(m => h('div', { class: 'chat-msg' }, h('span', { class: 'who' }, m.role === 'user' ? 'You' : m.role === 'system' ? 'Time Machine' : 'Agent'), h('span', null, m.text)))) : null,
@@ -465,6 +476,8 @@ export async function workspaceScreen({ params, query }) {
       S.notice && !S.suggestion ? h('div', { class: 'chat-notice' }, icon('info', 12), h('span', null, S.notice)) : null,
       S.chatError ? h('div', { class: 'inline-error' }, S.chatError) : null,
       h('div', { class: 'instruct' }, icon('sparkles', 14), input, kbd('↵'), sendButton));
+    const box = chatSlot.querySelector('.chat-log');
+    if (box) box.scrollTop = keep === null ? box.scrollHeight : keep;
   }
 
   function renderTimeline() {
@@ -475,7 +488,7 @@ export async function workspaceScreen({ params, query }) {
   // ---- inspector -----------------------------------------------------------------------------------------------
   function renderInspector() {
     const index = S.selected ? indexOf(S.selected) : -1;
-    if (index < 0 || !S.detail) { clear(inspectorSlot); return; }
+    if (index < 0 || !S.detail) { clear(inspectorSlot); layout.apply(); renderFocus(); return; }
     const e = effects()[index];
     const cp = ckptBefore(index);
     const effectAtCheckpoint = cp ? effects()[Math.max(cp.position - 1, 0)] : null;
@@ -489,12 +502,13 @@ export async function workspaceScreen({ params, query }) {
         checkpoint: () => { if (effectAtCheckpoint) { S.mode = 'hist'; select(effectAtCheckpoint.id); renderToolbar(); } },
         rewind: () => cp && go(path('/rollback', { checkpoint: cp.id, branch: '1' })),
         undo: () => go(path('/rollback', { effects: e.id, only: '1' })),
-        forward: () => go(path('/forward', { effects: e.id })),
+        forward: ids => go(path('/forward', { effects: ids.join(',') })),
       } }));
+    layout.apply(); renderFocus();
   }
 
-  async function select(eid) {
-    S.selected = eid; S.detail = null; S.tab = 'overview';
+  async function select(eid, tab = 'overview') {
+    S.selected = eid; S.detail = null; S.tab = tab;
     setQuery({ a: eid });
     renderRows(); renderTimeline();
     if (!eid) { renderInspector(); if (S.mode === 'hist') renderStage(); return; }
@@ -511,7 +525,10 @@ export async function workspaceScreen({ params, query }) {
     try { [next, auto] = await Promise.all([get('/api/ui/session', { id }), get('/api/ui/autorun/status', { id }).catch(() => S.auto)]); } catch (_) { return; }
     const json = JSON.stringify([next, auto]);
     if (!force && json === S.lastJson) return;
+    const statuses = () => effects().map(e => e.status).join();
+    const before = statuses();
     S.lastJson = json; S.data = next; S.auto = auto;
+    if (S.selected && statuses() !== before) select(S.selected, S.tab);   // a rollback or roll forward changed what the inspector offers
     const held = suggestionFrom(auto);
     if (!held) S.suggestion = null;
     else if (!S.suggestion || S.suggestion.id !== held.id) { S.suggestion = held; S.notice = null; }
@@ -526,10 +543,14 @@ export async function workspaceScreen({ params, query }) {
   document.addEventListener('keydown', onKey);
 
   renderTypes(); renderRows(); renderToolbar(); renderStage(); renderChat(); renderTimeline(); renderBanner();
-  const screen = h('div', { class: 'ws' }, history, h('div', { class: 'ws-main' }, toolbar, h('div', { class: 'ws-stage' }, askSlot, bannerSlot, stageBody, chatSlot), tlSlot), inspectorSlot);
+  const screen = h('div', { class: 'ws' }, history, layout.handles.hist,
+    h('div', { class: 'ws-main' }, toolbar, h('div', { class: 'ws-stage' }, askSlot, bannerSlot, stageBody, layout.handles.chat, chatSlot), layout.handles.tl, tlSlot),
+    layout.handles.insp, inspectorSlot);
+  layout.apply(); renderFocus();
+  requestAnimationFrame(() => { layout.apply(); const box = chatSlot.querySelector('.chat-log'); if (box) box.scrollTop = box.scrollHeight; });   // once on the page, sizes can be measured
   S.pollTimer = setInterval(() => { if (!document.hidden) refresh(); }, 3000);
   S.frameTimer = setInterval(pollFrame, 4000);
-  screen.cleanup = () => { clearInterval(S.pollTimer); clearInterval(S.frameTimer); document.removeEventListener('keydown', onKey); };
+  screen.cleanup = () => { layout.destroy(); clearInterval(S.pollTimer); clearInterval(S.frameTimer); document.removeEventListener('keydown', onKey); };
   pollFrame();
   if (S.selected) select(S.selected);
   return screen;

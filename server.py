@@ -1,4 +1,4 @@
-import json, os, secrets, threading, webbrowser
+import json, os, secrets, threading, time, webbrowser
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -17,7 +17,8 @@ from continuation import Continuation
 import executor as executor_mod, planner as planner_mod
 import ai_planner
 import patterns as patterns_mod
-import connections, mcp_client, mcp_proxy, native_maritime, probes
+import hosted
+import connections, mcp_client, mcp_proxy, native_maritime, probes, shopify_probe
 from gate import Gate
 from control import Control
 from branches import Branches
@@ -31,8 +32,13 @@ if (BASE/'.env').exists():
     for line in (BASE/'.env').read_text(encoding='utf-8-sig').splitlines():
         if '=' in line and not line.lstrip().startswith('#'):
             k,v=line.split('=',1);os.environ.setdefault(k.strip(),v.strip().strip('"').strip("'"))
-PORT=int(os.environ.get('TIME_MACHINE_PORT') or 8765)
-store=Store(Path(os.environ.get('TIME_MACHINE_DATA') or BASE/'data')); token=os.environ.get('TIME_MACHINE_TOKEN','').strip() or secrets.token_urlsafe(32); active=set(); errors={}; guard=threading.Lock()
+HOSTED=hosted.enabled()
+PORT=int(os.environ.get('TIME_MACHINE_PORT') or (HOSTED and os.environ.get('PORT')) or 8765)
+DATA=Path(os.environ.get('TIME_MACHINE_DATA') or BASE/'data')
+SAVED=DATA/'settings.json'   # hosted only: keys typed into Settings, kept on the disk because the host replaces .env on every deploy
+if HOSTED and SAVED.exists(): os.environ.update(json.loads(SAVED.read_text(encoding='utf-8')))
+PASSWORD=hosted.password() if HOSTED else ''
+store=Store(DATA); token=os.environ.get('TIME_MACHINE_TOKEN','').strip() or secrets.token_urlsafe(32); active=set(); errors={}; guard=threading.Lock()
 for old in store.list_runs():
     if old['status']=='running': store.status(old['id'],'interrupted')
 def sample():
@@ -78,6 +84,7 @@ def runtime():
     with _runtime_lock:
         if _runtime is None:
             conn=connections.load(CONNECTIONS)
+            if HOSTED:hosted.default_upstreams(conn)
             store.open_anchor()
             def clients(): return {n:mcp_client.McpClient(u['url'],u.get('headers')) for n,u in conn['upstreams'].items()}
             agent_side,own=clients(),clients()   # Time Machine's own sessions are never the agent's
@@ -111,7 +118,29 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff')
         for k,v in (headers or {}).items(): self.send_header(k,v)
         self.end_headers();self.wfile.write(data)
+    def login(self):
+        try:size=int(self.headers.get('Content-Length','0'))
+        except ValueError:size=0
+        if not 0<size<=hosted.MAX_FORM:return self.send(400,hosted.page('Enter the password.'),'text/html; charset=utf-8')
+        given=parse_qs(self.rfile.read(size).decode('utf-8','replace')).get('password',[''])[0].strip()
+        if not hosted.same(given,PASSWORD):
+            time.sleep(hosted.WRONG_DELAY)
+            return self.send(401,hosted.page('That password is not right.'),'text/html; charset=utf-8')
+        self.send(303,b'','text/plain',{'Location':'/','Set-Cookie':hosted.cookie(PASSWORD)})
+    def gate(self):
+        """Hosted only. True when the request was answered here (login, health check, or not signed in)."""
+        path=urlparse(self.path).path
+        if self.command=='GET' and path=='/healthz':self.send(200,{'ok':True});return True
+        if path=='/login':
+            if self.command=='POST':self.login()
+            else:self.send(200,hosted.page(),'text/html; charset=utf-8')
+            return True
+        if hosted.signed_in(self.headers.get('Cookie'),PASSWORD) or (self.command=='POST' and path=='/mcp' and hosted.same(self.headers.get('X-Local-Token'),token)):return False
+        if self.command=='GET' and not path.startswith('/api/'):self.send(303,b'','text/plain',{'Location':'/login'})
+        else:self.send(401,{'error':'Sign in again'})
+        return True
     def allowed(self):
+        if HOSTED:return True   # gate() has already checked the login
         return self.headers.get('Host') in (f'127.0.0.1:{PORT}',f'localhost:{PORT}')
     STATIC_TYPES={'html':'text/html; charset=utf-8','js':'text/javascript; charset=utf-8','css':'text/css; charset=utf-8','woff2':'font/woff2','svg':'image/svg+xml','png':'image/png'}
     def static(self,rel):
@@ -123,6 +152,7 @@ class Handler(BaseHTTPRequestHandler):
         if not kind or root not in target.parents or not target.is_file():return self.send(404,{'error':'Not found'})
         self.send(200,target.read_bytes(),kind)
     def do_GET(self):
+        if HOSTED and self.gate():return
         if not self.allowed(): return self.send(403,{'error':'Local requests only'})
         if urlparse(self.path).path=='/mcp': return self.send(405,{'error':'Use POST for MCP'})
         u=urlparse(self.path);q=parse_qs(u.query)
@@ -167,7 +197,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200,(BASE/'static'/name).read_bytes(),kind)
         except (ValueError,OSError,KeyError) as e:self.send(400,{'error':str(e)})
     def do_POST(self):
-        if not self.allowed() or self.headers.get('X-Local-Token')!=token:return self.send(403,{'error':'Reload this local dashboard'})
+        if HOSTED and self.gate():return
+        if not self.allowed() or not hosted.same(self.headers.get('X-Local-Token'),token):return self.send(403,{'error':'Reload this local dashboard'})
         try:
             if urlparse(self.path).path=='/mcp':
                 size=int(self.headers.get('Content-Length','0'))
@@ -213,11 +244,19 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(value,str) or '\n' in value or '\r' in value:raise ValueError('Invalid setting')
                 for key in allowed_keys:
                     if b.get(key,'').strip():os.environ[key]=b[key].strip()
+                if HOSTED:
+                    saved=json.loads(SAVED.read_text(encoding='utf-8')) if SAVED.exists() else {}
+                    saved.update({key:b[key].strip() for key in allowed_keys if b.get(key,'').strip()})
+                    fd=os.open(SAVED,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+                    with os.fdopen(fd,'w',encoding='utf-8') as f:json.dump(saved,f)
+                    return self.send(200,{'ok':True})
                 env=BASE/'.env'
                 kept=[l for l in (env.read_text(encoding='utf-8-sig').splitlines() if env.exists() else []) if l.split('=',1)[0].strip() not in allowed_keys]
                 env.write_text('\n'.join(kept+[key+'='+os.environ.get(key,'') for key in allowed_keys])+'\n',encoding='utf-8')
                 return self.send(200,{'ok':True})
             if path=='/api/live/create':   # reuse:true lets an awake, idle Time Machine computer stand in when Maritime's awake limit is reached
+                saved=shopify_probe.computer_user(b.get('task'),runtime()['adapters'])   # a Shopify task runs where the person is signed in
+                if saved:return self.send(200,Live().create(saved,'linux'))
                 if b.get('reuse'): return self.send(200,Live().create_or_reuse(b['user'],b['os'],runtime()['ui'].auto.busy()))
                 return self.send(200,Live().create(b['user'],b['os']))
             if path=='/api/live/computers': return self.send(200,{'computers':Live().computers()})
@@ -271,7 +310,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200,result)
         except (ValueError,KeyError,OSError) as e:self.send(400,{'error':str(e)})
 if __name__=='__main__':
-    print(f'Time Machine: http://127.0.0.1:{PORT} — Ctrl+C to stop',flush=True)
-    if os.environ.get('NO_BROWSER')!='1':threading.Timer(.8,lambda:webbrowser.open(f'http://127.0.0.1:{PORT}')).start()
+    print(f'Time Machine: hosted on port {PORT}, password required' if HOSTED else f'Time Machine: http://127.0.0.1:{PORT} — Ctrl+C to stop',flush=True)
+    if not HOSTED and os.environ.get('NO_BROWSER')!='1':threading.Timer(.8,lambda:webbrowser.open(f'http://127.0.0.1:{PORT}')).start()
     print('Cancelled held sends from the last run:',Sessions(store).cancel_held('Cancelled: Time Machine restarted during hold'),flush=True)
-    ThreadingHTTPServer(('127.0.0.1',PORT),Handler).serve_forever()
+    ThreadingHTTPServer(('0.0.0.0' if HOSTED else '127.0.0.1',PORT),Handler).serve_forever()

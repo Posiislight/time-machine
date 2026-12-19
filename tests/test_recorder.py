@@ -28,6 +28,14 @@ class RecorderTests(unittest.TestCase):
         self.assertEqual(e['inverse'], 'restore')
         self.assertIn('Confirmed by Northwind Supply', self.engine.state(self.sid)['events'][-1]['detail'])
 
+    def test_a_save_that_lands_in_parts_is_recorded_whole(self):
+        p = FakeProbe(world={'store:title': 'Grinder', 'store:price': '129.00'})
+        later = [{'store:title': 'Black Friday: Grinder'}, {'store:price': '90.30'}]   # one part per look
+        r = Recorder(self.engine, {'store': p}, sleep=lambda s: p.world.update(later.pop(0) if later else {}))
+        eid = r.begin(self.sid, 'save', 'change', 'Save', probe=PROBE)
+        p.world.update(later.pop(0))
+        self.assertEqual(set(r.settle(self.sid, eid)['changed']), {'store:title', 'store:price'})
+
     def test_no_change_after_three_reads_is_unknown(self):
         p = FakeProbe(world={'store:a': 1})
         r = Recorder(self.engine, {'store': p}, sleep=lambda s: None)
@@ -64,7 +72,7 @@ class RecorderTests(unittest.TestCase):
         p = FakeProbe(world={'store:a': 1})
         r = Recorder(self.engine, {'store': p}, sleep=lambda s: None)
         eid = r.begin(self.sid, 'k', 'change', 'x', probe=PROBE)
-        p.fail_reads = 1
+        p.fail_reads = 3   # every look fails: one failed read alone is retried
         with self.assertRaises(OSError): r.settle(self.sid, eid)
         self.assertEqual(self.engine.state(self.sid)['effects'][0]['status'], 'pending')
         self.assertIn('settle_failed', [e['kind'] for e in self.engine.state(self.sid)['events']])

@@ -79,12 +79,17 @@ def _narrative(effect, order):
 
 
 FIELD_NAMES = {'shipping': 'Shipping', 'address': 'Delivery address', 'coupon': 'Coupon', 'subtotal': 'Subtotal', 'total': 'Total'}
+PROBED_SITES = {'store': 'the store', 'shopify': 'Shopify'}   # sites whose state is read around each agent step
 NO_CHANGE_TITLE = 'Looked at the page / navigated'
 
 
 def humanize(key):
     """'store:cart:item:paper:qty' -> 'Paper quantity', 'store:cart:shipping' -> 'Shipping'."""
     parts = str(key).split(':')
+    if parts[0] == 'shopify':   # the name is the second-last part, before the field
+        if len(parts) < 5:
+            return 'Order'
+        return parts[-2].replace('/', ' ').replace('-', ' ').capitalize() + ' ' + parts[-1].replace('_', '-') + (' price' if parts[-1] == 'compare_at' else '')
     if parts and parts[0] == 'store':
         parts = parts[1:]
     if parts and parts[0] == 'cart':
@@ -102,7 +107,7 @@ def _name(key):
     if '#' in key and key.count('/') >= 2:   # a connected app's field: 'tracker/ticket/TCK-1#title'
         thing, field = key.rsplit('#', 1)
         return f"{thing.split('/', 2)[2]} {field.replace('_', ' ')}"
-    return humanize(key) if key.startswith('store:') else key
+    return humanize(key) if key.startswith(('store:', 'shopify:')) else key
 
 
 def state_changes(effect):
@@ -170,14 +175,14 @@ def effect_title(effect):
     seen = _SIDE_EFFECT.search(str(effect.get('detail') or ''))
     if seen:   # a side effect the probe observed (the address-change email): say what left, not who caused it
         return 'Side effect: ' + _clip(seen.group(1), 72)
-    probed = (effect.get('source') or (effect.get('probe') or {}).get('source')) == 'store'
+    probed = (effect.get('source') or (effect.get('probe') or {}).get('source')) in PROBED_SITES
     if not probed or _self_described(effect) or effect['status'] not in ('completed', 'undone'):   # recorded demos and MCP tools describe themselves
         if _is_reasoning(effect):
             return action_phrase(effect) or 'Agent step: ' + _clip(effect['detail'], 56)
         return effect['detail']
     moves = []
     for name, was, now in state_changes(effect):
-        moves.append(f'Changed {name} {_show(was)} → {_show(now)}' if name.endswith('quantity') else f'Set {name} to {_show(now)}')
+        moves.append(f'Changed {name} {_show(was)} → {_show(now)}' if name.endswith(('quantity', 'price')) else f'Set {name} to {_show(now)}')
     if not moves:   # the recorded action is a fact; the store read shows it changed nothing
         return (action_phrase(effect) if effect.get('args_redacted') else None) or NO_CHANGE_TITLE
     return moves[0] if len(moves) == 1 else '; '.join(moves[:2]) + (f' and {len(moves) - 2} more' if len(moves) > 2 else '')
@@ -508,7 +513,8 @@ class UiApi:
         began_at = next((e['created'] for e in events if e['seq'] == began), '')
         checks = [([v for v in state['verifications'] if v['effect'] == eff['id'] and v['created'] >= began_at] or [None])[-1] for eff, _ in undone]
         simulated = demo.is_demo(state['document']) or any(v and v.get('tier') == 'simulated' for v in checks)
-        in_store = bool(checks) and not simulated and all(v and v['result'] == 'match' and v['source'] == 'store' for v in checks)
+        sites = {v['source'] if v and v['result'] == 'match' else None for v in checks}
+        site = None if simulated or len(sites) != 1 else PROBED_SITES.get(sites.pop())
         fields = {}
         for eff, _ in sorted(undone, key=lambda p: p[0]['seq']):   # oldest first: its before-state is what the field returned to
             for name, was, _now in state_changes(eff):
@@ -522,7 +528,7 @@ class UiApi:
         left_text = '; '.join(dict.fromkeys(f'{effect_title(eff)} ({reasons.get(s, s.lower())})' for eff, s in left))
         partly_text = 'Partly undone, see the report: ' + '; '.join(dict.fromkeys(effect_title(eff) for eff, _ in partly)) if partly else ''
         if undone and not left:
-            text = 'Undone: ' + undone_text + (' (simulated)' if simulated else ' (checked in the store)' if in_store else '')
+            text = 'Undone: ' + undone_text + (' (simulated)' if simulated else f' (checked in {site})' if site else '')
         elif left:
             text = 'Still in effect: ' + left_text + ('. Undone: ' + undone_text if undone else '') + (' (simulated)' if simulated else '')
         else:
@@ -777,7 +783,7 @@ class UiApi:
                 return None
             by_id = {e['id']: e for e in self.rt['sessions'].effects(sid)}
             touched = [s for s in (result or {}).get('steps', []) if s.get('state') in outcomes.RESTORED
-                       and ((by_id.get(s.get('effect')) or {}).get('probe') or {}).get('source') == 'store']
+                       and ((by_id.get(s.get('effect')) or {}).get('probe') or {}).get('source') in PROBED_SITES]
             return self.live_refresh(sid) if touched and self._computer(sid) else None
         except Exception:   # a refresh problem must not look like a recovery problem
             log.exception('Page refresh after recovery failed')

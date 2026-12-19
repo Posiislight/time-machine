@@ -2,8 +2,8 @@
 import json
 import os
 
-SOURCE_TIER = {'gmail': 'service', 'calendar': 'service', 'sheets': 'service', 'store': 'service', 'page': 'page', 'maritime_file': 'service', 'maritime_shell': 'service'}
-SOURCE_LABEL = {'gmail': 'Google Gmail', 'calendar': 'Google Calendar', 'sheets': 'Google Sheets', 'store': 'Northwind Supply', 'page': 'the page', 'maritime_file': 'the Maritime computer', 'maritime_shell': 'the Maritime computer'}
+SOURCE_TIER = {'gmail': 'service', 'calendar': 'service', 'sheets': 'service', 'store': 'service', 'shopify': 'service', 'page': 'page', 'maritime_file': 'service', 'maritime_shell': 'service'}
+SOURCE_LABEL = {'gmail': 'Google Gmail', 'calendar': 'Google Calendar', 'sheets': 'Google Sheets', 'store': 'Northwind Supply', 'shopify': 'Shopify', 'page': 'the page', 'maritime_file': 'the Maritime computer', 'maritime_shell': 'the Maritime computer'}
 MAX_KEYS = 200
 APP = 'app:'   # any connected app, read and restored through its own tools (tool_probe.py): 'app:<server>'
 MAX_BYTES = 256_000
@@ -76,6 +76,10 @@ def registry():
     if url and token:
         from store_probe import StoreProbe   # lazy: store_probe imports this module
         adapters['store'] = StoreProbe(url, token)
+    shop = [os.environ.get(k, '').strip() for k in ('SHOPIFY_STORE', 'SHOPIFY_CLIENT_ID', 'SHOPIFY_CLIENT_SECRET')]
+    if all(shop):
+        from shopify_probe import ShopifyProbe   # lazy: shopify_probe imports this module
+        adapters['shopify'] = ShopifyProbe(*shop)
     cid, secret, refresh = (os.environ.get(k, '').strip() for k in ('GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN'))
     if cid and secret and refresh:
         import google_api   # lazy: google_api imports this module

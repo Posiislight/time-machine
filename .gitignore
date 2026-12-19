@@ -18,3 +18,9 @@ scripts/*_step*.py
 scripts/record_*_ui.py
 walkthrough/*.mp4
 connections.json
+
+MEETING_*.md
+*_AUDIT.md
+.env.*
+!.env.example
+*.sqlite3

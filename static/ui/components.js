@@ -248,6 +248,12 @@ function rewindArc(svg, r, X, strong, depth) {
   svg.appendChild(g);
 }
 
+/** A graph `full` pixels tall, whose drawing ends at `bottom`, in a panel with `room`: first crop the blank space, then shrink. */
+export function fitHeight(room, full, bottom) {
+  const view = Math.round(Math.max(bottom, Math.min(full, room)));
+  return { view, scale: Math.max(0.4, Math.min(1, room / view)) };
+}
+
 /**
  * Timeline of every action with checkpoints, branches and a NOW playhead (built with createElementNS).
  * checkpoints: [{id,label,ordinal,position}], effects: [{id,seq,status,reversibility,checkpoint,time}], branches: [{name,status,checkpoint,actions,prompt}]
@@ -255,11 +261,21 @@ function rewindArc(svg, r, X, strong, depth) {
 export function timeline(checkpoints, effects, branches, now, opts = {}) {
   const { selected = null, onSelect = null, onCheckpoint = null, onBranch = null, compact = false, reverted = [] } = opts;
   const at = now === null || now === undefined ? nowIndex(effects) : now;
-  let zoom = 1;
+  let zoom = 1, drawn = null;   // drawn: the graph's natural size, and how far down it is used
   const track = h('div', { class: 'tl-track' });
   const tip = h('div', { class: 'tl-tip', role: 'tooltip', hidden: true });
   const where = h('div', { class: 'tl-where' });
   const zoomLabel = h('span', { class: 'tl-zoom' }, '1×');
+  const fit = () => {
+    if (!drawn || !track.offsetHeight) return;   // not on the page yet: the observer below calls again
+    const { svg, width, full, bottom } = drawn;
+    let room = track.offsetHeight, size = fitHeight(room, full, bottom);
+    if (width * size.scale > track.clientWidth) size = fitHeight(room - 16, full, bottom);   // leave space for the sideways scrollbar
+    svg.setAttribute('viewBox', `0 0 ${width} ${size.view}`);
+    svg.setAttribute('width', Math.floor(width * size.scale));
+    svg.setAttribute('height', Math.floor(size.view * size.scale));
+  };
+  if (typeof ResizeObserver === 'function') new ResizeObserver(fit).observe(track);
   const render = () => {
     const step = (compact ? 52 : 74) * zoom;
     const X = i => X0 + i * step;
@@ -364,6 +380,8 @@ export function timeline(checkpoints, effects, branches, now, opts = {}) {
     where.classList.toggle('forwarded', !!rewound && rewound.kind === 'forward');
     if (lanes.alt > 1) { svg.setAttribute('height', 184); svg.setAttribute('viewBox', `0 0 ${width} 184`); }
     clear(track).appendChild(svg);
+    drawn = { svg, width, full: Number(svg.getAttribute('height')), bottom: lanes.alt ? Number(svg.getAttribute('height')) : Y_MAIN + (rewinds.length ? 50 : 30) };
+    fit();
     zoomLabel.textContent = (Math.round(zoom * 10) / 10) + '×';
   };
   const setZoom = value => { zoom = Math.min(2, Math.max(0.5, value)); render(); };

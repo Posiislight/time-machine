@@ -215,7 +215,7 @@ class RegistryTests(unittest.TestCase):
                 self.assertFalse({'gmail', 'calendar', 'sheets'} & set(probes.registry()))
 
     def test_registry_builds_google_probes_without_network(self):
-        env = dict(self.ENV, GOOGLE_CLIENT_ID='a', GOOGLE_CLIENT_SECRET='b', GOOGLE_REFRESH_TOKEN='c')
+        env = dict(self.ENV, GOOGLE_CLIENT_ID='a', GOOGLE_CLIENT_SECRET='b', GOOGLE_REFRESH_TOKEN='c', SHOPIFY_STORE='')   # a local .env must not leak in
         with mock.patch.dict('os.environ', env), mock.patch('urllib.request.urlopen', side_effect=AssertionError('network')) as urlopen:
             reg = probes.registry()
         urlopen.assert_not_called()

@@ -1,3 +1,4 @@
+import threading
 import unittest
 from unittest.mock import patch
 from live import MaritimeError, Live
@@ -45,11 +46,11 @@ class SuggestParsingTests(unittest.TestCase):
         self.assertIsNone(result['action'])
         self.assertEqual(len(calls), 2)
 
-    def test_unusable_twice_raises_clear_value_error(self):
+    def test_unusable_three_times_raises_clear_value_error(self):   # a reply cut off while the model is still thinking is asked for again, twice
         for bad in (None, '', 'no json here'):
             with self.assertRaisesRegex(ValueError, 'did not return a usable action') as ctx:
                 self.ask(bad)
-            self.assertEqual(len(ctx.exception.calls), 2)
+            self.assertEqual(len(ctx.exception.calls), 3)
 
     def test_bad_action_type_is_rejected_clearly(self):
         with self.assertRaisesRegex(ValueError, 'usable action'):
@@ -123,8 +124,8 @@ class ScreenServiceTests(unittest.TestCase):
     def setUp(self):
         Live.forget_screens()
 
-    def fake(self, broken=False, exec_fails=False):
-        calls, state = [], {'broken': broken}
+    def fake(self, broken=False, exec_fails=False, slow=0):
+        calls, state = [], {'broken': broken, 'starting': 0}
 
         def request(path, body=None, binary=False, retry=False):
             kind = path.rsplit('/', 1)[1].split('?')[0]
@@ -132,8 +133,11 @@ class ScreenServiceTests(unittest.TestCase):
             if kind == 'exec':
                 if exec_fails:
                     raise ValueError('no exec')
-                state['broken'] = False
+                state.update(broken=False, starting=slow)
                 return {'exitCode': 0}
+            if state['starting']:
+                state['starting'] -= 1
+                raise MaritimeError(502, 'computer_error', 'unavailable')
             if state['broken']:
                 raise MaritimeError(502, 'computer_error', 'unavailable')
             return {'image': 'x', 'mime': 'image/jpeg'} if binary else {'ok': True}
@@ -148,7 +152,7 @@ class ScreenServiceTests(unittest.TestCase):
     def test_a_broken_screen_is_restarted_and_the_picture_taken_again(self):
         live, calls = self.fake(broken=True)
         self.assertEqual(live.capture('pc')['image'], 'x')
-        self.assertEqual(self.kinds(calls), ['screenshot', 'exec', 'screenshot'])
+        self.assertEqual(self.kinds(calls), ['screenshot', 'exec', 'screenshot', 'screenshot'])   # the first one after exec checks it is back
         self.assertIn('desktopd/server.py', calls[1][1]['command'])
 
     def test_a_restart_that_cannot_run_keeps_the_original_error(self):
@@ -163,7 +167,40 @@ class ScreenServiceTests(unittest.TestCase):
         live, calls = self.fake(broken=True)
         with self.assertRaises(MaritimeError):
             live.action('pc', {'action': 'left_click', 'coordinate': [1, 1]})
-        self.assertEqual(self.kinds(calls), ['actions', 'exec'])
+        self.assertEqual(self.kinds(calls), ['actions', 'exec', 'screenshot'])
+
+    def test_the_live_view_and_the_agent_share_one_restart(self):
+        """Both hit the 502 together: the one that did not restart the screen must use the repaired screen, not give up."""
+        live, calls = self.fake(broken=True)
+        failed, took_turn = threading.Barrier(2), []
+        real = live._on_screen
+
+        def both_fail_first(cid, call):
+            try:
+                return real(cid, call)
+            except MaritimeError:
+                if threading.get_ident() not in took_turn:
+                    took_turn.append(threading.get_ident())
+                    failed.wait(5)
+                raise
+        out = []
+        with patch.object(live, '_on_screen', both_fail_first):
+            def look():
+                try:
+                    out.append(live.capture('pc')['image'])
+                except Exception as error:
+                    out.append(error)
+            threads = [threading.Thread(target=look) for _ in range(2)]
+            [t.start() for t in threads]
+            [t.join(10) for t in threads]
+        self.assertEqual(out, ['x', 'x'])
+        self.assertEqual(self.kinds(calls).count('exec'), 1)
+
+    def test_an_action_after_a_restart_waits_until_the_screen_is_back(self):
+        live, calls = self.fake(slow=3)   # the service answers 502 three more times while it starts
+        self.assertTrue(live.restart_screen('pc'))
+        live.action('pc', {'action': 'left_click', 'coordinate': [1, 1]})
+        self.assertEqual(self.kinds(calls).count('actions'), 1)
 
     def test_the_screen_is_restarted_before_the_leak_fills_up(self):
         live, calls = self.fake()
@@ -172,7 +209,7 @@ class ScreenServiceTests(unittest.TestCase):
         live.action('pc', {'action': 'left_click', 'coordinate': [1, 1]})
         self.assertNotIn('exec', self.kinds(calls))
         live.capture('pc')
-        self.assertEqual(self.kinds(calls)[-2:], ['exec', 'screenshot'])
+        self.assertEqual(self.kinds(calls)[-3:], ['exec', 'screenshot', 'screenshot'])
         live.capture('pc')
         self.assertEqual(self.kinds(calls).count('exec'), 1)   # the count starts again
 

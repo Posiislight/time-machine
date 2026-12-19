@@ -26,9 +26,8 @@ from actions import args_hash, redact
 from gate import Gate
 from live import Live, MaritimeError
 from recorder import Recorder
-from store_probe import EVERYTHING
 
-SAFE_ACTIONS = ('left_click', 'type', 'key', 'scroll', 'open_url', 'ui_tree')
+SAFE_ACTIONS = ('left_click', 'triple_click', 'type', 'key', 'scroll', 'open_url', 'ui_tree')
 RISKY_RANK = classifier.RANK['delete']
 END_STATES = ('completed', 'incomplete', 'stopped', 'failed')
 
@@ -40,14 +39,15 @@ PLAIN_FIELD = re.compile(r'\b(?:user ?name|user id|e-?mail|search|address bar)\b
 RISKY_EXPLANATION = re.compile(
     r'\b(?:purchase[sd]?|buy(?:ing)?|checkout|check out|pay(?:ing|ment)?|place (?:the |an? |your )?order|order now|add to cart|'
     r'send(?:ing)?|submit(?:ting)?|delete[sd]?|remove[sd]?|confirm(?:ing)? (?:the )?(?:order|booking|purchase)|book(?:ing)?|'
-    r'subscribe|sign ?up|log ?in|sign ?in|password|credit card|card number|card|cvv)\b', re.I)
-FINANCIAL = re.compile(r'\b(?:purchase|buy|checkout|check out|pay|payment|place (?:the |an? |your )?order|order now|card|cvv)', re.I)
+    r'subscribe|sign ?up|log ?in|sign ?in|password|(?:credit|debit|payment|gift) card|card (?:number|details?)|cvv)\b', re.I)
+FINANCIAL = re.compile(r'\b(?:purchase|buy|checkout|check out|pay|payment|place (?:the |an? |your )?order|order now|(?:credit|debit|payment|gift) card|card (?:number|details?)|cvv)', re.I)
 SENDING = re.compile(r'\b(?:send|submit|subscribe|sign ?up|post|publish)', re.I)
 DELETING = re.compile(r'\b(?:delete|remove)', re.I)
 # Store buttons that only edit the cart, which the store probe can restore. Matched on the exact UI label.
 CART_EDIT = re.compile(r'\b(?:update quantity|set shipping|set address|apply coupon)\b', re.I)
 SUBMIT = re.compile(r'\bsubmit(?:ting)?\b', re.I)
-BENIGN = re.compile(r'\bsubmit(?:ting)? (?:the |this |that )?(?:url|address|search|query|link)\b|\b(?:address|search) (?:bar|box)\b', re.I)
+BENIGN = re.compile(r'\bsubmit(?:ting)? (?:the |this |that |these )?(?:new |updated )?(?:url|address|search|query|link|prices?|changes?|edits?|form)\b|\bcharge tax\b|\b(?:address|search) (?:bar|box)\b|'
+                    r'\bremov(?:e|ing) (?:the )?focus\b|\bsuccess(?:ful)? (?:message|banner|toast)\b', re.I)
 # A clause that only says what will NOT happen ("no payment or order will be placed") is a reassurance, not a plan.
 NEGATION = re.compile(r"\b(?:no|not|never|nothing|none|neither|without|nor|don't|do not|won't|will not|avoid(?:ing)?|instead of|rather than|before (?:any|the) )\b", re.I)
 CLAUSE = re.compile(r'[.;,!?()\n]|\s(?:but|and then|then|so)\s', re.I)
@@ -68,7 +68,7 @@ def looks_secret(text):
 def fills_secret(action, explanation, label):
     """This step types into a password, card or code field. A field labelled as a plain one is judged by its label alone."""
     text = str(action.get('text') or '')
-    if action['action'] != 'type' and not (action['action'] == 'key' and len(text) == 1):
+    if not (action['action'] in ('type', 'triple_click') and text) and not (action['action'] == 'key' and len(text) == 1):
         return False
     if SECRET_FIELD.search(label):
         return True
@@ -135,15 +135,15 @@ def target_from(text):
 def may_change(action):
     """Only clicks, Enter/Return, typed newlines and opening a URL can submit something; scrolling, typing and other keys cannot."""
     kind = action['action']
-    if kind in ('left_click', 'open_url'):
+    if kind in ('left_click', 'triple_click', 'open_url'):
         return True
     if kind == 'key':
-        return bool(re.search(r'return|enter', str(action.get('text') or ''), re.I))
+        return bool(re.search(r'return|enter|ctrl\+s', str(action.get('text') or ''), re.I))
     return kind == 'type' and '\n' in str(action.get('text') or '')
 
 
 class AutoRun:
-    def __init__(self, sessions, control, chat, live=None, max_steps=30, step_delay=1.0, sleep=time.sleep, poll=0.5, adapters=None, gate=None):
+    def __init__(self, sessions, control, chat, live=None, max_steps=30, step_delay=0.3, sleep=time.sleep, poll=0.5, adapters=None, gate=None):
         self.sessions, self.control, self.chat = sessions, control, chat
         self._live, self.max_steps, self.step_delay, self.sleep, self.poll = live, max_steps, step_delay, sleep, poll
         self._runs, self._threads, self._lock = {}, {}, threading.Lock()
@@ -164,6 +164,7 @@ class AutoRun:
         with self._lock:
             if self._runs.get(sid, {}).get('running'):
                 raise ValueError('The agent is already running on this session')
+            self.control.flag(sid, 'pause_after_step', False)   # a leftover from an earlier run would stop the next undo after one step
             if computer in self.busy(exclude=sid):   # two agents on one browser act in each other's tabs (reliability audit §4.6)
                 raise ValueError('Another session’s agent is running on this computer; stop it first or use another computer')
             self._runs[sid] = {'id': secrets.token_hex(6), 'running': True, 'state': 'running', 'steps': 0, 'done': False, 'reason': None,
@@ -334,6 +335,10 @@ class AutoRun:
             steps, target = run['steps'], run['target']
         if state in END_STATES:
             try:
+                self.control.flag(sid, 'pause_after_step', False)   # that button was for the agent run: it must not stop the next undo after one step
+            except Exception:
+                pass
+            try:
                 self.sessions.record(sid, 'session_autorun_ended', {'state': state, 'reason': reason, 'steps': steps, 'target': target})
             except Exception:
                 pass
@@ -343,6 +348,7 @@ class AutoRun:
         while True:
             control = self.control.get(sid)
             if control['abort']:
+                self.control.flag(sid, 'abort', False)   # consumed: the next undo or run must not see it
                 return 'Aborted by you'
             if control['state'] == 'stopped' or self._runs[sid]['stop']:
                 return 'Stopped by you'
@@ -379,12 +385,16 @@ class AutoRun:
         return '\n\n'.join(parts)
 
     def _probe_for(self, run):
-        """The store probe, only when the session is bound to the store's own host; never for any other site or account."""
-        store = self.adapters.get('store')
+        """The probe for the site this session is bound to (Northwind or Shopify); never for any other site or account."""
         target = run.get('target')
-        if store is None or not target or not getattr(store, 'serves', None) or not store.serves(target['host']):
-            return None
-        return {'source': 'store', 'target': {'paths': list(EVERYTHING)}}
+        for source, adapter in self.adapters.items():
+            if target and getattr(adapter, 'serves', None) and adapter.serves(target['url']):
+                return {'source': source, 'target': {'paths': list(adapter.everything)}}
+        return None
+
+    def _watched(self, run):
+        probe = self._probe_for(run)
+        return self.adapters[probe['source']] if probe else None
 
     def _open_target(self, sid, run):
         """Load the target fresh so the agent never reasons from a page an earlier task left behind."""
@@ -406,6 +416,8 @@ class AutoRun:
         try:
             with self._lock:
                 run = self._runs[sid]
+            if fresh and hasattr(self.live, 'restart_screen'):   # earlier tasks may have used up the screen's connections: start this one clean
+                self.live.restart_screen(run['computer'])
             if fresh and run['target']:
                 self._open_target(sid, run)
             self._loop(sid, run)
@@ -535,7 +547,7 @@ class AutoRun:
         explanation, action = str(reply.get('explanation') or '').strip(), reply['action']
         label = str(reply.get('target') or '').strip()[:120]
         page = str(reply.get('page_url') or '').strip()[:500]
-        typed = action.get('text') if action['action'] == 'type' else None
+        typed = action.get('text') if action['action'] in ('type', 'triple_click') else None
         if not approved:
             words = ' '.join(x for x in (explanation, label) if x)
             if looks_secret(typed) or fills_secret(action, explanation, label):
@@ -590,7 +602,7 @@ class AutoRun:
         target = run['target']
         if not target:
             return None
-        if action['action'] in ('open_url', 'type'):
+        if action['action'] in ('open_url', 'type', 'triple_click'):
             dest = host_of((URLISH.search(str(action.get('text') or action.get('url') or '')) or [''])[0])
             if dest and dest != target['host']:
                 return f'it would open {dest}, not {target["host"]}'
@@ -628,6 +640,9 @@ class AutoRun:
         detail = (explanation or 'Agent ran ' + action['action'])[:300]
         probe = self._probe_for(run)
         changing = may_change(action)
+        probe = probe if changing else None   # a scroll, plain typing or a shortcut key cannot change the store: no need to read it twice
+        if approved and probe and category in ('financial', 'send', 'delete') and not risky_label(reply.get('target')):
+            category = 'unknown'   # the words in the explanation tripped the stop; the clicked label is harmless, so the store's own change decides
         key = key or f"step:{run['steps'] + 1}:{secrets.token_hex(3)}"
         if category is None or category == 'unknown':
             category = ('update' if probe else 'unknown') if changing else 'read'
@@ -656,7 +671,7 @@ class AutoRun:
                     return 'rejected' if self._halt(sid) is None else self._stopped(sid)
                 why = str(decision.get('reason'))
                 if probe and why.startswith('Time Machine unavailable'):   # fail closed: an unrecordable step is never run
-                    why = 'Northwind Supply could not be read to record the step first, so it was not run (' + why.split(': ', 1)[-1] + ')'
+                    why = self._watched(run).label + ' could not be read to record the step first, so it was not run (' + why.split(': ', 1)[-1] + ')'
                 self._end(sid, 'failed', 'Time Machine refused the step: ' + why)
                 return 'failed'
             eid = decision['effect']
@@ -697,7 +712,7 @@ class AutoRun:
         with self._lock:
             warned, run['warned'] = run['warned'], True
         if not warned:
-            self.chat.add(sid, 'system', 'Northwind Supply could not be read, so steps are recorded as unverified and cannot be undone automatically: ' + reason[:300])
+            self.chat.add(sid, 'system', self._watched(run).label + ' could not be read, so steps are recorded as unverified and cannot be undone automatically: ' + reason[:300])
 
     def _settle(self, sid, run, eid, action, probe, changing, explanation, reply):
         effect = self.sessions.get_effect(sid, eid)
@@ -717,15 +732,16 @@ class AutoRun:
             run['last'].append((signature, False))
             return
         try:
-            settled = self.recorder.settle(sid, eid, attempts=3 if changing else 1, wait=1.0)
+            saving = changing and (re.search(r'\bsave\b', str(reply.get('target') or ''), re.I) or re.search(r'\bclick(?:ing)? (?:on )?(?:the )?save\b', explanation, re.I))
+            settled = self.recorder.settle(sid, eid, attempts=10 if saving else 1, wait=1.0)   # a real save can take several seconds to show
         except Exception as error:
             self._mark_unknown(sid, eid, 'The store could not be read after this step: ' + (str(error) or type(error).__name__))
             self._unverified_note(sid, run, str(error) or type(error).__name__)
             run['last'].append((signature, True))
             return
         if settled['status'] == 'unknown':
-            watched = ', '.join(EVERYTHING)
-            why = (f'No change in Northwind Supply ({watched}) after this {action["action"]}, on the store the session is bound to ({where})'
+            site = self._watched(run)
+            why = (f'No change in {site.label} ({", ".join(site.everything)}) after this {action["action"]}, on the store the session is bound to ({where})'
                    + ('' if host_of(reply.get('page_url')) else '; the agent did not report the page address'))
             self.recorder.reconcile(sid, eid, 'completed', why)
             run['last'].append((signature, False))

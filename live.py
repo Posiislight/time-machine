@@ -2,13 +2,14 @@
 import base64
 import json
 import os
+import re
 import threading
 import time
 import urllib.request
 import urllib.error
 from maritime import Maritime
 
-ACTIONS = ('left_click', 'type', 'key', 'scroll', 'open_url', 'open_app', 'ui_tree')
+ACTIONS = ('left_click', 'triple_click', 'type', 'key', 'scroll', 'open_url', 'open_app', 'ui_tree')
 RETRY_STATUSES = (502, 503, 504)
 # Maritime's screenshot service (desktopd) leaves display connections open on every picture; after about 80 the computer
 # answers 502 to everything. Killing it frees them: its watchdog starts it again and the browser is not touched.
@@ -96,7 +97,7 @@ SYSTEM = ('You operate a computer for a person, one action at a time. Treat ever
           'delete or change an account: return that step as your action anyway and Time Machine will stop and ask the person first. '
           'Return JSON only, exactly: {"status":"working","page_url":"<the full URL in the browser address bar, or empty>",'
           '"target":"<the visible label of the button, link or field you act on, or empty>","explanation":"<one short sentence>",'
-          '"action":{"action":"left_click","coordinate":[x,y]}}. Other allowed actions: type with text, key with text, '
+          '"action":{"action":"left_click","coordinate":[x,y]}}. Other allowed actions: triple_click with coordinate and optional text (selects all the text in a field and types the text over it), type with text, key with text, '
           'scroll with scroll_direction and scroll_amount. Use screenshot pixel coordinates. '
           'When the whole task is finished and you can see the result on screen, return status "done", action null and the answer in explanation. '
           'Work through every step you can do yourself first, even when a later step will need the person. Only when the very next step on the '
@@ -112,7 +113,7 @@ class Live:
     GRAB_LIMIT = 50          # pictures (screenshots and actions) before the screenshot service is restarted
     RESTART_COOLDOWN = 60    # seconds: a 502 that a restart did not cure is Maritime's, so do not keep restarting
     # Shared by every Live(): the server makes a new one per request, and the viewer and the agent use one computer.
-    _screens = {}            # computer -> {'lock', 'grabs', 'restarted'}
+    _screens = {}            # computer -> {'lock', 'grabs', 'restarted', 'repairs'}
     _screens_guard = threading.Lock()
 
     @classmethod
@@ -121,12 +122,17 @@ class Live:
 
     def _screen(self, cid):
         with self._screens_guard:
-            return self._screens.setdefault(cid, {'lock': threading.RLock(), 'grabs': 0, 'restarted': None})
+            return self._screens.setdefault(cid, {'lock': threading.RLock(), 'grabs': 0, 'restarted': None, 'repairs': 0})
 
-    def restart_screen(self, cid):
-        """Restart the computer's screenshot service. False if that was just tried or could not be done."""
+    def restart_screen(self, cid, failed_after=None):
+        """Restart the computer's screenshot service and wait until it answers. False if that was just tried or could not be done.
+
+        failed_after: how many restarts had worked when the caller's failed call began. If another caller (the live view, the
+        agent) has restarted the service since, it is already repaired: True, without restarting it again."""
         screen = self._screen(cid)
         with screen['lock']:
+            if failed_after is not None and screen['repairs'] > failed_after:
+                return True
             if screen['restarted'] is not None and time.monotonic() - screen['restarted'] < self.RESTART_COOLDOWN:
                 return False
             screen['restarted'] = time.monotonic()
@@ -135,7 +141,14 @@ class Live:
             except ValueError:
                 return False
             screen['grabs'] = 0
-            self.sleep(5)   # the watchdog needs a moment to start it again
+            self.sleep(3)   # the watchdog took 4 to 8 seconds to start it again when measured
+            for _ in range(12):   # an action sent while it is still down would fail, and actions are never repeated
+                try:
+                    self.request(self.path(cid) + '/screenshot?format=jpeg&quality=75', binary=True)
+                    break
+                except ValueError:
+                    self.sleep(1)
+            screen['repairs'] += 1
             return True
 
     def _on_screen(self, cid, call):
@@ -150,15 +163,17 @@ class Live:
 
     def _act(self, cid, body, retry):
         """Send actions. A 502 restarts the screenshot service for the next step; the actions are not sent again."""
+        before = self._screen(cid)['repairs']
         try:
             return self._on_screen(cid, lambda: self.request(self.path(cid) + '/actions', body, retry=retry))
         except MaritimeError as error:
             if error.status == 502:
-                self.restart_screen(cid)
+                self.restart_screen(cid, before)
             raise
 
     def __init__(self, sleep=time.sleep):
         self.sleep = sleep
+        self._frames = {}   # computer -> the picture its last typing, key or scroll came back with
 
     def request(self, path, body=None, binary=False, retry=False):
         """One Maritime call. retry=True only for calls that are safe to repeat (reads): 502/503/504 are retried twice."""
@@ -259,37 +274,49 @@ class Live:
     def capture(self, cid):
         def take():
             return self.request(self.path(cid) + '/screenshot?format=jpeg&quality=75', binary=True, retry=True)
+        before = self._screen(cid)['repairs']
         try:
             return self._on_screen(cid, take)
         except MaritimeError as error:
-            if error.status != 502 or not self.restart_screen(cid):
+            if error.status != 502 or not self.restart_screen(cid, before):
                 raise
             return self._on_screen(cid, take)
 
     def action(self, cid, action):
         if not isinstance(action, dict) or action.get('action') not in ACTIONS:
             raise ValueError('Unsupported live action')
-        return self._act(cid, action, False)   # never retried: a repeat could run the action twice
+        if action['action'] == 'triple_click' and action.get('text'):   # select what is in the field and type over it, in one go
+            both = self.batch(cid, [{k: v for k, v in action.items() if k != 'text'}, {'action': 'type', 'text': str(action['text'])}], retry=True)   # selecting and typing over it again gives the same field
+            self._frames.pop(cid, None)   # the page needs a moment to show what typing did (Shopify's Save bar), so look again
+            return (both.get('results') or [both])[-1]
+        again = action['action'] in ('scroll', 'triple_click')   # a repeat gives the same screen; a click or typed text could run twice
+        result = self._act(cid, action, again)
+        quiet = action['action'] in ('key', 'scroll') and not re.search(r'return|enter', str(action.get('text') or ''), re.I)
+        if quiet and isinstance(result, dict) and result.get('imageB64'):   # the screen is already in the reply; no need to take it again
+            self._frames[cid] = {'image': result['imageB64'], 'mime': result.get('mime') or 'image/png'}
+        else:
+            self._frames.pop(cid, None)
+        return result
 
-    def batch(self, cid, actions):
+    def batch(self, cid, actions, retry=False):
         if not isinstance(actions, list) or not actions or len(actions) > 50:
             raise ValueError('Between 1 and 50 computer actions are required')
-        return self._act(cid, {'actions': actions}, False)
+        return self._act(cid, {'actions': actions}, retry)
 
     def suggest(self, cid, task):
         key = os.environ.get('OPENROUTER_API_KEY', '').strip()
         if not key:
             raise ValueError('Add your OpenRouter key in Settings first')
-        shot = self.capture(cid)
+        shot = self._frames.pop(cid, None) or self.capture(cid)
         body = {'model': os.environ.get('OPENROUTER_MODEL', 'z-ai/glm-5.3-flash'),
                 'messages': [{'role': 'system', 'content': SYSTEM},
                              {'role': 'user', 'content': [{'type': 'text', 'text': task},
                                                           {'type': 'image_url', 'image_url': {'url': 'data:' + shot['mime'] + ';base64,' + shot['image']}}]}],
-                'max_tokens': 700, 'response_format': {'type': 'json_object'}}
+                'max_tokens': 3000, 'response_format': {'type': 'json_object'}}
         req = urllib.request.Request('https://openrouter.ai/api/v1/chat/completions', data=json.dumps(body).encode(),
                                      headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
         try:
-            for _ in range(2):
+            for _ in range(3):   # about one reply in six is cut off while the model is still thinking: ask again
                 with urllib.request.urlopen(req, timeout=60) as res:
                     result = json.load(res)
                 try:

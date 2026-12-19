@@ -1,0 +1,4 @@
+# Upload only what Vercel serves; everything else lives on Render.
+/*
+!/static
+!/vercel.json
