@@ -16,6 +16,8 @@ import probes
 MAX_STEPS = 15
 FRESH = 8   # seconds one reading answers for every step of the same preview
 REMOVE_BUTTON = re.compile(r'^(?:$|delete\b|remove\b|destroy\b|×|✕|x$)', re.I)
+ADD_BUTTON = re.compile(r'^add (?:back )?to (?:the |my )?(?:shopping )?(?:cart|bag|basket|wish ?list|favou?rites)(?! and\b)(?:\W.*)?$', re.I)
+BUYING = re.compile(r'\b(?:pay|buy|checkout|check out|order|purchase)\b', re.I)
 PROMPT = ('Read the screenshot of a web page and report the saved content on it, so a later reading can tell what changed. '
           'Return JSON only: {"url":"<the address bar URL>","complete":true,"items":[{"name":"<kind and visible label>","value":"<its state>"}]}. '
           'List saved things only: list entries, whether each is done or ticked ("done" / "not done"), saved settings and their values. '
@@ -165,6 +167,7 @@ class PageVision(probes.ProbeAdapter):
         task = (f"Undo changes on {target['url']}, the page already open. Make only these changes and nothing else:\n- " + '\n- '.join(wanted)
                 + '\nWhen the page shows all of them, return status "done" and action null.')
         removing, done = any(v is None for v in before.values()), []
+        returning = any(v is not None and current.get(k) is None for k, v in before.items())   # something removed is to be added again
         own = [key.split('#', 1)[-1] for key in before]
         own += [name.split(': ', 1)[-1] for name in own]   # 'todo: buy milk' is the person's text, not a plan to buy
         for _ in range(MAX_STEPS):
@@ -182,8 +185,9 @@ class PageVision(probes.ProbeAdapter):
                 raise ValueError('Putting it back would leave the page, so it was stopped')
             # taking back something the agent added is the point, so its own delete button is allowed
             deleting = removing and REMOVE_BUTTON.match(label.strip()) and autorun.risk_category(explanation) not in ('financial', 'send')
+            adding = returning and ADD_BUTTON.match(label.strip()) and not BUYING.search(label + ' ' + explanation)
             if autorun.looks_secret(typed) or autorun.fills_secret(action, explanation, label) \
-                    or (not deleting and autorun.risky_step(action, explanation, label, own)):
+                    or (not deleting and not adding and autorun.risky_step(action, explanation, label, own)):
                 raise ValueError('Putting it back needs a step that may pay, order, send or sign in, so it was stopped')
             self.live.action(target['computer'], action)
             done.append((explanation or action['action'])[:200])

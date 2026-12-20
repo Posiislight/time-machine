@@ -129,6 +129,22 @@ class RestoreTest(unittest.TestCase):
             vision([], live).restore(TARGET, self.before, self.current)
         self.assertEqual(live.actions, [])
 
+    def test_a_removed_item_may_be_added_back_to_the_cart_but_never_bought(self):
+        gone = {'web:shop.example#Blue Top': 'shown'}
+        live = FakeLive([self.step(explanation='Add Blue Top back', target='Add to cart (Blue Top)'), {'status': 'done', 'action': None}])
+        vision([], live).restore(TARGET, gone, {})
+        self.assertEqual(len(live.actions), 1)
+        for label in ('Add to cart and pay', 'Buy now', 'Checkout', 'Place order'):
+            live = FakeLive([self.step(explanation='Click ' + label, target=label)])
+            with self.assertRaises(ValueError):
+                vision([], live).restore(TARGET, gone, {})
+            self.assertEqual(live.actions, [], label)
+
+    def test_adding_to_a_cart_is_still_stopped_when_nothing_was_removed(self):
+        live = FakeLive([self.step(explanation='Add it', target='Add to cart')])
+        with self.assertRaises(ValueError):
+            vision([], live).restore(TARGET, self.before, self.current)
+
     def test_giving_up_is_an_error(self):
         live = FakeLive([{'status': 'blocked', 'action': None, 'explanation': 'cannot'}])
         with self.assertRaises(ValueError):
