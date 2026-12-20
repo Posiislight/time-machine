@@ -296,13 +296,15 @@ class NothingToClaimTest(Recorded):
         self.assertEqual(self.rewind()['stopped']['reason'], 'drift', e['changed'])
 
     def test_what_a_sent_message_added_is_not_blamed_on_the_next_click(self):
-        self.site.step = lambda: self.site.shown['controls'].__setitem__('Note', 'hi')
-        self.agent.manual(self.sid, 'c1', {'action': 'type', 'text': 'hi'}, 'Type hi')
-        run = self.agent._runs[self.sid]
-        self.site.step = lambda: self.site.save('rows', 'hi (sent)', 'shown')
-        self.agent._dispatch(self.sid, run, {'explanation': 'Send', 'target': 'Send', 'page_url': PAGE, 'action': {'action': 'left_click', 'coordinate': [5, 5]}},
-                             approved=True, category='send', key='k')
-        self.assertFalse(self.click(lambda: None)['changed'])
+        for i, category in enumerate(('send', 'financial')):
+            with self.subTest(category):
+                self.site.step = lambda: self.site.shown['controls'].__setitem__('Note', 'hi')
+                self.agent.manual(self.sid, 'c1', {'action': 'type', 'text': 'hi'}, 'Type hi')
+                run = self.agent._runs[self.sid]
+                self.site.step = lambda: self.site.save('rows', f'hi (sent {i})', 'shown')
+                self.agent._dispatch(self.sid, run, {'explanation': 'Send', 'target': 'Send', 'page_url': PAGE, 'action': {'action': 'left_click', 'coordinate': [5, 5]}},
+                                     approved=True, category=category, key=f'k{i}')
+                self.assertFalse(self.click(lambda: None)['changed'])
 
 
 class PrivacyTest(unittest.TestCase):

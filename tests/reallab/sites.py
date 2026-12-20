@@ -139,3 +139,24 @@ case('httpbin-order', 'https://httpbin.org/forms/post', 'send an order form', [(
      js("location.pathname"), kind='send', approved=True, category='send')
 case('heroku-checkbox', 'https://the-internet.herokuapp.com/checkboxes', 'tick a box the site forgets', [('#checkboxes input', 'checkbox 1', 'Tick checkbox 1.')],
      js("[...document.querySelectorAll('#checkboxes input')].map(i=>i.checked)"), kind='forgets')
+# -- never used while fixing: run once, on the final code
+case('new-bootstrap', 'https://getbootstrap.com/docs/5.3/getting-started/introduction/', 'theme to Dark', [('[data-bs-theme-value="dark"]', 'Dark', 'Choose the Dark theme.')],
+     js("localStorage.getItem('theme')"), prepare=click('#bd-theme'))
+case('new-django', 'https://docs.djangoproject.com/en/5.2/', 'theme toggle', [('button.theme-toggle', 'Toggle theme', 'Click the theme button to change the theme.')], js("JSON.stringify([Object.entries(localStorage).filter(([k])=>/theme/i.test(k)).sort(), document.cookie.split('; ').filter(c=>/theme|color/i.test(c)).sort(), document.documentElement.dataset.theme])"))
+case('new-go', 'https://pkg.go.dev/fmt', 'theme toggle', [('.js-toggleTheme', 'Toggle theme', 'Click the theme button to change the theme.')], js("document.cookie.split('; ').filter(c=>c.startsWith('prefers')).join()"),
+     prepare=try_click('.go-Cookie-button, [class*=Cookie] button, [class*=cookie] button'))
+case('new-playwright', 'https://playwright.dev/docs/intro', 'theme toggle', [('button[class*=toggleButton]', 'Switch theme', 'Click the theme button to change the theme.')], js("JSON.stringify([Object.entries(localStorage).filter(([k])=>/theme/i.test(k)).sort(), document.cookie.split('; ').filter(c=>/theme|color/i.test(c)).sort(), document.documentElement.dataset.theme])"))
+SAUCE = 'https://sauce-demo.myshopify.com'
+def sauce_add(page):
+    page.evaluate("""async () => { const p = (await (await fetch('/products.json')).json()).products.filter(p => p.variants.some(v => v.available)).slice(0, 2);
+        for (const x of p) await fetch('/cart/add.js', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id: x.variants.find(v => v.available).id, quantity: 1})}); }""")
+    page.goto(SAUCE + '/cart', wait_until='domcontentloaded')
+    page.wait_for_timeout(1500)
+SAUCE_CART = js("fetch('/cart.js').then(r=>r.json()).then(c=>c.items.map(i=>i.title+'|'+i.quantity).sort())")
+case('new-shop-remove', SAUCE + '/cart', 'remove one of two items from a cart the server keeps', [('a[href*="/cart/change"]:not(.removeLine)', 'x', 'Remove the first item from the cart.')],
+     SAUCE_CART, kind='remove', approved=True, category='delete', prepare=sauce_add)
+case('new-svelte', 'https://svelte.dev/docs/svelte/overview', 'theme toggle', [('button[aria-pressed][class*=svelte], button[title*=theme i], button[aria-label*=theme i]', 'Toggle dark mode', 'Click the theme button to change the theme.')],
+     js("JSON.stringify([localStorage.getItem('svelte:theme'), (document.documentElement.className.match(/\\b(dark|light)\\b/)||[''])[0]])"))
+case('new-todo-react', 'https://todomvc.com/examples/react/dist/', 'tick a to-do in a list the site forgets', [('.todo-list li:nth-child(1) .toggle', 'checkbox', 'Tick the first to-do as done.')], TODOS, kind='forgets',
+     prepare=todo('email Ana', 'pay rent'))
+case('new-nodejs', 'https://nodejs.org/en/about', 'theme to Dark', [('button[aria-label*=theme i], button[class*=theme i]', 'Theme', 'Open the theme menu.'), ('[role=menuitem]:has-text("Dark")', 'Dark', 'Choose Dark.')], js("localStorage.getItem('theme')"))

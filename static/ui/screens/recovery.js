@@ -175,7 +175,7 @@ export async function recoveryScreen({ params, query }) {
           h('div', { class: 'ev-steps' }, rep.evidence.map(ev => h('div', { class: 'e' }, icon(RESTORED.includes(ev.state) ? 'check' : 'x', 12, RESTORED.includes(ev.state) ? 'var(--ok)' : 'var(--bad)'),
             h('span', null, ev.detail + (ev.text ? ' — ' + ev.text : ''))))),
           h('p', { class: 'muted small' }, rep.simulated ? 'Simulated: these checks come from the scenario script, not from a read of any app. In a real session each value is read back from the app’s API.'
-            : rep.page_checked ? 'On this site the page was reloaded and read from a picture of the screen. That is weaker than reading an app’s API, and only what was on screen was checked.'
+            : rep.page_checked ? 'On this site the page was opened again and read back. That is weaker than reading an app’s API: only the values listed here were checked, not everything the site holds.'
             : 'A rollback is only labelled restored when every check was read back from the app. Checks that can’t be read are reported as unverified.')],
       rep.unverified_note ? h('div', { class: 'callout tone-warn note-end' }, icon('circle-help', 14), h('div', { class: 'callout-text' }, h('span', null, rep.unverified_note))) : null);
     const simNote = rep.simulated ? h('div', { class: 'pad' }, callout('warn', 'Simulated recovery', 'This scenario is scripted. Every value and check below comes from the script; no website, API or account was contacted.', 'film')) : null;
