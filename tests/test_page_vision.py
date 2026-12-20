@@ -51,10 +51,19 @@ class ReadingTest(unittest.TestCase):
         with self.assertRaises(Unclear):
             v.snapshot(TARGET)
 
-    def test_a_cut_off_list_is_unclear(self):
+    def test_a_page_that_scrolls_is_read_and_marked_partial(self):
+        _, state = vision([reading({'a': '1'}, complete=False)] * 2).snapshot(TARGET)
+        self.assertEqual(state, {'screen:todomvc.com#a': '1'})
+        self.assertFalse(state.whole)
+
+    def test_a_setting_on_a_scrolling_page_is_checked_after_the_reload(self):
+        v = vision([reading({'a': '1'}, complete=False)] * 2)
+        self.assertEqual(v.read({**TARGET, 'partial': True}), {'screen:todomvc.com#a': '1'})
+
+    def test_a_cut_off_page_proves_nothing_about_something_added_or_removed(self):
         v = vision([reading({'a': '1'}, complete=False)] * 2)
         with self.assertRaises(Unclear):
-            v.snapshot(TARGET)
+            v.read(TARGET)   # recorded from a whole page: an item out of sight must not count as gone
 
     def test_a_reply_without_items_is_unclear(self):
         v = vision([None, None])

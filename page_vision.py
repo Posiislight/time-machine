@@ -1,7 +1,7 @@
 """Undo on a site no API watches: read what the screenshot shows, and put it back through the browser.
 
-Weaker than a service probe, and worded that way. A model reads the picture, so two reads must agree, a list that is cut
-off counts as unreadable, and success only ever means "Put back, checked on the page". Off unless TIME_MACHINE_PAGE_UNDO=1.
+Weaker than a service probe, and worded that way. A model reads the picture, so two reads must agree. On a page that scrolls,
+only things seen both before and after count, and success only ever means "Put back, checked on the page". Off unless TIME_MACHINE_PAGE_UNDO=1.
 """
 import json
 import os
@@ -65,6 +65,11 @@ def ask_model(prompt, shot):
     return None
 
 
+class Seen(dict):
+    """What one reading showed. `whole` is False when the page goes on beyond the screen."""
+    whole = True
+
+
 class PageVision(probes.ProbeAdapter):
     source = 'screen'
 
@@ -87,9 +92,8 @@ class PageVision(probes.ProbeAdapter):
         reply = self.ask(prompt, shot)
         if not isinstance(reply, dict) or not isinstance(reply.get('items'), list):
             raise Unclear('The page could not be read')
-        if reply.get('complete') is not True:
-            raise Unclear('Part of the page is out of sight, so it could not be read in full')
-        items = {}
+        items = Seen()
+        items.whole = reply.get('complete') is True
         for item in reply['items']:
             name = ' '.join(str((item or {}).get('name') or '').split())[:100] if isinstance(item, dict) else ''
             if not name or name in items:
@@ -106,26 +110,31 @@ class PageVision(probes.ProbeAdapter):
         if url != again_url or {k: _plain(v) for k, v in first.items()} != {k: _plain(v) for k, v in again.items()}:
             raise Unclear('Two readings of the page disagreed')
         host = url.split('/', 1)[0]
-        return url, probes.check_size({f'screen:{host}#{k}': _plain(v) for k, v in first.items()})
+        state = Seen(probes.check_size({f'screen:{host}#{k}': _plain(v) for k, v in first.items()}))
+        state.whole = first.whole and again.whole
+        return url, state
+
+    def _checkable(self, target, url, state):
+        if url != address(target['url']):
+            raise Unclear(f"The computer is not showing {target['url']}")
+        # something added or removed is only proved by the whole page: out of sight is not the same as gone
+        if not target.get('partial') and not state.whole:
+            raise Unclear('Part of the page is out of sight, so it could not be read in full')
+        return state
 
     def peek(self, target):
         """For showing the plan: what is on screen now. Nothing is reloaded or clicked before the person confirms."""
-        url, state = self.snapshot(target)
-        if url != address(target['url']):
-            raise Unclear(f"The computer is not showing {target['url']}")
-        return state
+        return self._checkable(target, *self.snapshot(target))
 
     def read(self, target):
         """Reload, then read: what the site really kept, for the conflict check and for proof."""
         where, names = (target['computer'], address(target['url'])), set(target.get('names') or [])
         seen = self._seen.get(where)
         if seen and time.monotonic() - seen[0] < FRESH and names <= seen[1]:
-            return dict(seen[2])
+            return dict(self._checkable(target, address(target['url']), seen[2]))
         self.live.action(target['computer'], {'action': 'key', 'text': 'F5'})
         self.sleep(3)
-        url, state = self.snapshot(target)
-        if url != address(target['url']):
-            raise Unclear(f"The computer is not showing {target['url']}")
+        state = self._checkable(target, *self.snapshot(target))
         self._seen[where] = (time.monotonic(), names | set(state), state)
         return dict(state)
 

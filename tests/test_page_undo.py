@@ -20,12 +20,14 @@ class Computer:
     """A page whose list survives a reload; the model's next step comes from `script`."""
     def __init__(self):
         self.items, self.script, self.actions, self.changes = {}, [], [], {}
+        self.whole, self.shown = True, None   # shown: the names on screen, when the page scrolls
 
     def capture(self, cid):
         return {'image': '', 'mime': 'image/png'}
 
     def ask(self, prompt, shot):
-        return {'url': PAGE, 'complete': True, 'items': [{'name': k, 'value': v} for k, v in self.items.items()]}
+        return {'url': PAGE, 'complete': self.whole, 'items': [{'name': k, 'value': v} for k, v in self.items.items()
+                                                               if self.shown is None or k in self.shown]}
 
     def action(self, cid, action):
         self.actions.append(action)
@@ -80,6 +82,27 @@ class PageUndoTest(unittest.TestCase):
         text = ' '.join(e['detail'] for e in self.sessions.state(self.sid)['events'])
         self.assertIn('Put back, checked on the page', text)
         self.assertNotIn('Confirmed by', text)
+
+    def scrolling(self):
+        self.computer.whole = False
+        self.computer.items.update({'setting: theme': 'default', 'setting: far down': 'on'})
+        self.computer.shown = {'setting: theme'}
+
+    def test_a_setting_on_a_scrolling_page_is_recorded_and_put_back(self):
+        self.scrolling()
+        self.run_task(step(self.computer, 'Pick dark', 'Dark', lambda items: items.update({'setting: theme': 'dark'})))
+        [effect] = self.changed()
+        self.computer.script = [step(self.computer, 'Pick default', 'Default', lambda items: items.update({'setting: theme': 'default'}))]
+        result = self.undo.run_all(self.sid, self.sessions.state(self.sid)['effects'])
+        self.assertEqual(result['undone'], [effect['id']])
+        self.assertEqual(self.computer.items['setting: theme'], 'default')
+
+    def test_things_scrolling_into_view_are_not_changes(self):
+        self.scrolling()
+        def scroll(items):
+            self.computer.shown = {'setting: theme', 'setting: far down'}
+        self.run_task(step(self.computer, 'Show more', 'More', scroll))
+        self.assertEqual(self.changed(), [])
 
     def test_a_page_that_did_not_change_back_is_not_claimed(self):
         self.run_task(step(self.computer, 'Add buy milk', 'Add', lambda items: items.update({'todo: buy milk': 'not done'})))

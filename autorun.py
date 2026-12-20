@@ -862,10 +862,14 @@ class AutoRun:
             now, after = screen.snapshot({'computer': run['computer']}, names=list(before))
         except Exception as error:
             return self._screen_note(sid, run, error)
+        partial = not (before.whole and after.whole)
+        if partial:   # on a page that scrolls, things come into and go out of view: only compare what was seen both times
+            both = set(before) & set(after)
+            before, after = {k: before[k] for k in both}, {k: after[k] for k in both}
         changed = probes.changed_keys(before, after)
         if now != url or not changed:   # another page is navigation, not a change that can be put back
             return
-        target = {'computer': run['computer'], 'url': 'https://' + url, 'names': sorted(set(before) | set(after))}
+        target = {'computer': run['computer'], 'url': 'https://' + url, 'names': sorted(set(before) | set(after)), 'partial': partial}
         self.sessions.annotate(sid, eid, probe={'source': 'screen', 'target': target}, source='screen', before=before,
                                inverse='restore_conditional')
         self.sessions.observe(sid, eid, after, {k: 'state' for k in changed})
