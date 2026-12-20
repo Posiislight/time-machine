@@ -928,6 +928,11 @@ class AutoRun:
             self.sessions.record(sid, 'irreversible_side_effect', {'id': eid, 'effects': [what]})
             self.chat.add(sid, 'system', ('This step cannot be undone: ' + what)[:3900])
             return
+        if found['kind'] == 'unsure':
+            self.sessions.annotate(sid, eid, category='composite')
+            self.sessions.record(sid, 'irreversible_side_effect', {'id': eid, 'effects': [found['why']]})
+            self.chat.add(sid, 'system', ('This step cannot be undone: ' + found['why'])[:3900])
+            return
         self.sessions.annotate(sid, eid, probe={'source': 'web', 'target': found['target']}, source='web', before=found['before'],
                                inverse='restore_conditional')
         self.sessions.observe(sid, eid, found['after'], found['changed'])

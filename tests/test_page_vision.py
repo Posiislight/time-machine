@@ -140,6 +140,13 @@ class RestoreTest(unittest.TestCase):
                 vision([], live).restore(TARGET, gone, {})
             self.assertEqual(live.actions, [], label)
 
+    def test_a_missing_item_is_added_once_then_the_page_decides(self):
+        gone = {'screen:shop.example/cart#Item: Blue Top': 'shown'}
+        add = self.step(explanation='Add Blue Top back', target='Add to cart')
+        live = FakeLive([add, add, add])
+        vision([], live).restore(TARGET, gone, {})
+        self.assertEqual(len(live.actions), 1)
+
     def test_adding_to_a_cart_is_still_stopped_when_nothing_was_removed(self):
         live = FakeLive([self.step(explanation='Add it', target='Add to cart')])
         with self.assertRaises(ValueError):

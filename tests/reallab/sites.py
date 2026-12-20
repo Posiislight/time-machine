@@ -155,8 +155,10 @@ def sauce_add(page):
 SAUCE_CART = js("fetch('/cart.js').then(r=>r.json()).then(c=>c.items.map(i=>i.title+'|'+i.quantity).sort())")
 case('new-shop-remove', SAUCE + '/cart', 'remove one of two items from a cart the server keeps', [('a[href*="/cart/change"]:not(.removeLine)', 'x', 'Remove the first item from the cart.')],
      SAUCE_CART, kind='remove', approved=True, category='delete', prepare=sauce_add)
-case('new-svelte', 'https://svelte.dev/docs/svelte/overview', 'theme toggle', [('button[aria-pressed][class*=svelte], button[title*=theme i], button[aria-label*=theme i]', 'Toggle dark mode', 'Click the theme button to change the theme.')],
-     js("JSON.stringify([localStorage.getItem('svelte:theme'), (document.documentElement.className.match(/\\b(dark|light)\\b/)||[''])[0]])"))
+case('new-svelte', 'https://svelte.dev/docs/svelte/overview', 'theme toggle', [('button[aria-label="Toggle dark mode"]', 'Toggle dark mode', 'Click the theme button to change the theme.')],
+     js("JSON.stringify([localStorage.getItem('svelte:theme'), document.documentElement.classList.contains('dark')])"))
+case('new-svelte-font', 'https://svelte.dev/docs/svelte/overview', 'font toggle', [('button[aria-label="Toggle font"]', 'Toggle font', 'Click the font button to change the font.')],
+     js("JSON.stringify([localStorage.getItem('svelte:font'), document.documentElement.classList.contains('font-boring')])"))
 case('new-todo-react', 'https://todomvc.com/examples/react/dist/', 'tick a to-do in a list the site forgets', [('.todo-list li:nth-child(1) .toggle', 'checkbox', 'Tick the first to-do as done.')], TODOS, kind='forgets',
      prepare=todo('email Ana', 'pay rent'))
 case('new-nodejs', 'https://nodejs.org/en/about', 'theme to Dark', [('button[aria-label*=theme i], button[class*=theme i]', 'Theme', 'Open the theme menu.'), ('[role=menuitem]:has-text("Dark")', 'Dark', 'Choose Dark.')], js("localStorage.getItem('theme')"))

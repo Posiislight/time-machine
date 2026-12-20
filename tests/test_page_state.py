@@ -307,6 +307,66 @@ class NothingToClaimTest(Recorded):
                 self.assertFalse(self.click(lambda: None)['changed'])
 
 
+class CartTest(Recorded):
+    """A cart page shows the goods as rows with a quantity box, and a count that says nothing about which item it was."""
+    def cart(self, **goods):
+        self.site.kept['controls'] = {**{k.replace('_', ' '): str(v) for k, v in goods.items()}, 'Items in cart': str(sum(goods.values()))}
+        self.site.shown = copy.deepcopy(self.site.kept)
+
+    def test_the_item_that_left_the_cart_is_named_not_only_the_count(self):
+        self.cart(Striped_top=1, Noir_jacket=1)
+        e = self.click(lambda: self.cart(Noir_jacket=1))
+        self.assertEqual(e['before'].get('web:shop.example#Item: Striped top'), '1')
+
+    def test_one_more_of_another_item_is_not_the_removed_one_back(self):
+        self.cart(Striped_top=1, Noir_jacket=1)
+        e = self.click(lambda: self.cart(Noir_jacket=1))
+        self.web.by_hand = Hand(lambda: self.cart(Noir_jacket=2))
+        self.assertEqual((self.undo.reverse_one(self.sid, e), self.evidence()), ('failed', []))
+
+    def test_the_removed_item_back_in_the_cart_counts(self):
+        self.cart(Striped_top=1, Noir_jacket=1)
+        e = self.click(lambda: self.cart(Noir_jacket=1))
+        self.web.by_hand = Hand(lambda: self.cart(Striped_top=1, Noir_jacket=1))
+        self.assertEqual(self.rewind()['undone'], [e['id']])
+
+    def test_the_helper_is_told_the_item_never_the_count(self):
+        self.cart(Striped_top=1, Noir_jacket=1)
+        e = self.click(lambda: self.cart(Noir_jacket=1))
+        self.web.by_hand = Hand(lambda: self.cart(Striped_top=1, Noir_jacket=1))
+        self.undo.reverse_one(self.sid, e)
+        self.assertEqual(self.web.by_hand.asked, {'web:shop.example#Striped top': '1'})
+
+    def test_putting_one_thing_back_must_not_change_another(self):
+        self.cart(Striped_top=1, Noir_jacket=1)
+        e = self.click(lambda: self.cart(Striped_top=3, Noir_jacket=1))
+        self.web.by_hand = Hand(lambda: self.cart(Striped_top=1, Noir_jacket=1) or self.site.kept['rows'].pop('Milk'))
+        self.assertEqual((self.undo.reverse_one(self.sid, e), self.evidence()), ('failed', []))
+
+    def test_a_count_alone_is_not_offered_because_it_does_not_say_which_item(self):
+        self.site.kept['controls']['Items in cart'] = self.site.shown['controls']['Items in cart'] = '2'
+        self.click(lambda: self.site.save('controls', 'Items in cart', '3'))
+        e = self.sessions.effects(self.sid)[-1]
+        self.assertNotIn(undo.classify(e), ('reversible', 'conditional'))
+        self.assertIn('which item', ' '.join(str(x['detail']) for x in self.sessions.state(self.sid)['events'] if x['kind'] == 'irreversible_side_effect'))
+
+    def test_the_first_item_in_an_empty_cart_can_only_be_that_one(self):
+        self.site.kept['controls']['Items in cart'] = self.site.shown['controls']['Items in cart'] = '0'
+        e = self.click(lambda: self.site.save('controls', 'Items in cart', '1'))
+        self.web.by_hand = Hand(lambda: self.site.save('controls', 'Items in cart', '0'))
+        self.assertEqual(self.rewind()['undone'], [e['id']])
+
+
+class Hand:
+    """Stands in for the helper that clicks through the site."""
+    def __init__(self, act):
+        self.act = act
+
+    def restore(self, target, before, current):
+        self.asked = before
+        self.act()
+
+
 class PrivacyTest(unittest.TestCase):
     def test_sign_ins_are_never_recorded(self):
         before = {'local': {}, 'cookies': {}}

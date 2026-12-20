@@ -41,9 +41,18 @@ class LocalComputer:
         self.model._frames = {}
         self.model.capture = lambda cid: self.capture(cid)
 
+    def _picture(self):
+        for left in (2, 1, 0):   # this browser sometimes cannot draw a page that was just opened; the real computer photographs its screen instead
+            try:
+                return self.tab.screenshot(timeout=20000)
+            except Exception:
+                if not left:
+                    raise
+                self.tab.wait_for_timeout(1500)
+
     def capture(self, cid):
         from PIL import Image, ImageDraw, ImageFont
-        shot = Image.open(io.BytesIO(self.tab.screenshot(timeout=20000)))
+        shot = Image.open(io.BytesIO(self._picture()))
         whole = Image.new('RGB', (SIZE[0], SIZE[1] + BAR), '#dee1e6')
         draw = ImageDraw.Draw(whole)
         font = ImageFont.load_default(15)

@@ -22,6 +22,8 @@ HOUSEKEEPING = re.compile(r'(?:^_|sess|\bsid\b|token|csrf|xsrf|auth|jwt|login|cr
 VOLATILE = re.compile(r'(?:time|date|stamp|_at$|At$|last|expires?|nonce|uuid|session|visit|count(?:er)?$|version$)', re.I)
 CLOCK = re.compile(r'^(?:1[5-9]\d{8}(?:\d{3}|\.\d+)?|\d{4}-\d\d-\d\dT[\d:.]+Z?|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$', re.I)
 PREFERENCE = re.compile(r'theme|dark|mode|colou?r|lang|locale|curr|region|country|pref|setting|option|font|size|layout|view|unit|filter|sort|cart|basket|wish|favou?r|saved|compare', re.I)
+GOODS = re.compile(r'\b(?:add|remove|delete|cart|bag|basket)\b|^[x\u00d7\u2715]$', re.I)   # a button that puts an item in a cart or takes it out
+COUNT = 'Items in '   # a cart's counter, named by page_agent
 SENDING = re.compile(r'\b(?:send|submit|post|publish|reply|comment|order|book|reserve|donate|subscribe|sign ?up|register|apply|pay)\b', re.I)
 
 
@@ -142,28 +144,36 @@ class PageState(probes.ProbeAdapter):
         if reloaded:   # a page saves things of its own while it loads: only something named like a choice is this step's
             saved = {part: {k: v for k, v in values.items() if PREFERENCE.search(_saved_name(part, k))} for part, values in saved.items()}
         stored = any(not _too_big(v) for part in saved.values() for pair in part.values() for v in [pair[0] if _too_big(pair[0]) else pair[1]])
-        controls, rows = {}, {}
+        controls, rows, goods = {}, {}, {}
+        clicked = b.get('clicked') or {}
         if same_page:
             controls = {k: [b['controls'][k], a['controls'][k]] for k in set(b['controls']) & set(a['controls'])
                         if b['controls'][k] != a['controls'][k] and k not in restless.get('controls', ())}
             rows = {k: [b['rows'].get(k), a['rows'].get(k)] for k in set(b['rows']) ^ set(a['rows']) if k not in restless.get('rows', ())}
             if len(rows) > ROWS_AT_ONCE:
                 rows = {}
-        clicked = b.get('clicked') or {}
+            if any(k.startswith(COUNT) for k in controls) or GOODS.search((clicked.get('label') or '').strip()):   # an item leaves a cart together with its quantity box
+                goods = {k: [b['controls'].get(k), a['controls'].get(k)] for k in set(b['controls']) ^ set(a['controls'])
+                         if k not in restless.get('controls', ()) and str(b['controls'].get(k) or a['controls'].get(k)).isdigit()}
+                if len(goods) > ROWS_AT_ONCE:
+                    goods = {}
         posted = reloaded and clicked.get('submits') and clicked.get('method') == 'post' and not clicked.get('search')
-        if posted and (SENDING.search(clicked.get('label') or '') or not (stored or controls or rows)):
+        if posted and (SENDING.search(clicked.get('label') or '') or not (stored or controls or rows or goods)):
             return {'kind': 'sent', 'to': _host(a['url']), 'label': clicked.get('label') or 'the form'}
-        if not stored and moved and not (same_page and not reloaded and (controls or rows) and _document(b['url']) == _document(a['url'])):
+        if not stored and moved and not (same_page and not reloaded and (controls or rows or goods) and _document(b['url']) == _document(a['url'])):
             key = f"web:{host}#Page {address(a['url'])}"[:160]
             return {'kind': 'page', 'before': {key: b['url']}, 'after': {key: a['url']}, 'changed': {key: 'state'},
                     'target': {'computer': computer, 'url': b['url'], 'kind': 'page', 'to': a['url']}}
-        if not (stored or controls or rows):
+        if not (stored or controls or rows or goods):
             return None
+        if not (stored or rows) and all(k.startswith(COUNT) for k in {**controls, **goods}) and any((old or '0') != '0' for old, _ in {**controls, **goods}.values()):
+            k, (old, new) = next(iter({**controls, **goods}.items()))
+            return {'kind': 'unsure', 'why': f'"{k}" went from {old} to {new or 0}, but the page does not say which item that was, so it cannot be put back safely'}
         names = lambda k: f'web:{host}#{k}'[:200]
         was, now, changed = {}, {}, {}
         for k, (old, new) in controls.items():
             was[names(k)], now[names(k)], changed[names(k)] = old, new, 'state'
-        for k, (old, new) in rows.items():
+        for k, (old, new) in {**rows, **goods}.items():
             key = names('Item: ' + k)
             changed[key] = 'state'
             if old:
@@ -181,13 +191,16 @@ class PageState(probes.ProbeAdapter):
                     now[key] = brief(_cookie(new))
         steady = [k for k in b['controls'] if b['controls'][k] == a['controls'].get(k)][:6] + [r for r in b['rows'] if r in a['rows']][:6] + \
                  [h for h in b['headings'] if h in a['headings']][:4]
+        others = {'controls': {k: v for k, v in b['controls'].items() if a['controls'].get(k) == v and k not in restless.get('controls', ())},
+                  'rows': [k for k in b['rows'] if k in a['rows'] and k not in restless.get('rows', ())]}
         if any(was.get(k) == now.get(k) for k in changed):   # nothing can be put back, or claimed, where nothing differs
             changed = {k: role for k, role in changed.items() if was.get(k) != now.get(k)}
             if 'state' not in changed.values():
                 return None
         size = len(json.dumps(saved))
         target = {'computer': computer, 'url': b['url'], 'kind': 'change', 'saved': saved if size <= MAX_SAVED else {'local': {}, 'cookies': {}},
-                  'too_big': size > MAX_SAVED, 'controls': {k: v for k, v in controls.items()}, 'rows': rows, 'steady': steady}
+                  'too_big': size > MAX_SAVED, 'controls': {k: v for k, v in controls.items()}, 'rows': rows, 'goods': goods, 'steady': steady,
+                  'others': others if len(json.dumps(others)) <= MAX_SAVED else {}}
         return {'kind': 'change', 'stored': stored, 'before': was, 'after': now, 'changed': changed, 'target': target}
 
     # -- reading back ----------------------------------------------------------------------------
@@ -208,6 +221,9 @@ class PageState(probes.ProbeAdapter):
                 out[f'web:{host}#Item: {k}'[:200]] = 'shown'
             elif len(state['rows']) >= MOST_ROWS:   # it may be further down than was read
                 out[f'web:{host}#Item: {k}'[:200]] = UNSEEN
+        for k in target.get('goods') or {}:
+            if k in state['controls']:
+                out[f'web:{host}#Item: {k}'[:200]] = state['controls'][k]
         for part, values in (target.get('saved') or {}).items():
             for k in values:
                 value = _cookie(state[part].get(k))
@@ -276,9 +292,21 @@ class PageState(probes.ProbeAdapter):
                 state = self.live.page(computer, {'open': url})   # did the site keep it?
         left = {k: v[0] for k, v in (target.get('controls') or {}).items() if state['controls'].get(k, v[0]) != v[0]}
         rows = {k: v[0] for k, v in (target.get('rows') or {}).items() if (k in state['rows']) != bool(v[0])}
+        rows.update({k: v[0] for k, v in (target.get('goods') or {}).items() if state['controls'].get(k) != v[0]})
+        if rows:   # the count follows the item; asked for by itself, any item would do
+            left = {k: v for k, v in left.items() if not k.startswith(COUNT)}
         if (left or rows) and self.by_hand:
             host = _host(url)
             ask = {**{f'web:{host}#{k}': v for k, v in left.items()}, **{f'web:{host}#{k}': v for k, v in rows.items()}}
-            now = {**{f'web:{host}#{k}': state['controls'].get(k) for k in left}, **{f'web:{host}#{k}': 'shown' for k in rows if k in state['rows']}}
+            now = {**{f'web:{host}#{k}': state['controls'].get(k) for k in left}, **{f'web:{host}#{k}': state['controls'].get(k, 'shown') for k in rows if k in state['rows'] or k in state['controls']}}
             self.by_hand.restore(target, ask, now)
+            self._nothing_else(target, state, self.live.page(computer, {'open': url, 'calm': True}))
         return None
+
+    def _nothing_else(self, target, before, now):
+        """Clicking through a site can change more than was asked. What this step never touched must be as it was before the rewind began."""
+        others = target.get('others') or {}
+        hurt = [k for k in others.get('controls') or {} if k in before['controls'] and now['controls'].get(k) != before['controls'][k]]
+        hurt += [k for k in others.get('rows') or [] if k in before['rows'] and k not in now['rows'] and len(now['rows']) < MOST_ROWS]
+        if hurt:
+            raise ValueError('Putting it back also changed something else on the page (' + ', '.join(hurt[:3])[:200] + '). Please check the page')

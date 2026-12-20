@@ -168,6 +168,7 @@ class PageVision(probes.ProbeAdapter):
                 + '\nWhen the page shows all of them, return status "done" and action null.')
         removing, done = any(v is None for v in before.values()), []
         returning = any(v is not None and current.get(k) is None for k, v in before.items())   # something removed is to be added again
+        added, missing = 0, sum(v is not None and current.get(k) is None for k, v in before.items())
         own = [key.split('#', 1)[-1] for key in before]
         own += [name.split(': ', 1)[-1] for name in own]   # 'todo: buy milk' is the person's text, not a plan to buy
         for _ in range(MAX_STEPS):
@@ -189,6 +190,10 @@ class PageVision(probes.ProbeAdapter):
             if autorun.looks_secret(typed) or autorun.fills_secret(action, explanation, label) \
                     or (not deleting and not adding and autorun.risky_step(action, explanation, label, own)):
                 raise ValueError('Putting it back needs a step that may pay, order, send or sign in, so it was stopped')
+            if adding:
+                if added >= missing:   # the page may be slow to show it: adding again would leave one too many
+                    return None
+                added += 1
             self.live.action(target['computer'], action)
             done.append((explanation or action['action'])[:200])
         raise ValueError('The agent did not finish putting the page back')
