@@ -213,7 +213,8 @@ class Executor:
         if self._effect(sid, effect['id']).get('outcome') == outcomes.PARTIAL:
             return outcomes.PARTIAL, self._undone_evidence(sid, effect)
         if last and last['result'] == 'match':
-            return outcomes.from_check('match', last['tier'], len(last['detail'] or [])), probes.evidence(last['source'], last['detail'])
+            return outcomes.from_check('match', last['tier'], len(last['detail'] or [])), (self._undone_evidence(sid, effect) if last['source'] == 'web'
+                                                                                                     else probes.evidence(last['source'], last['detail']))
         return outcomes.REPORTED, 'Ran the recorded undo steps'
 
     def _undone_evidence(self, sid, effect):

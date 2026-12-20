@@ -16,7 +16,7 @@ import zlib
 PAGE = r'''(args) => {
 const out = {controls: {}, rows: {}, headings: [], local: {}, set: []};
 const STATE = /^(on|off|yes|no|enabled?|disabled?|checked|unchecked|true|false)$/i;
-const SECRET = /passw|passcode|card|cvv|cvc|\bpin\b|\botp\b|one-time|iban|ssn|secret|token/i;
+const SECRET = /passw|passcode|api.?key|access.?key|private.?key|security code|verification|recovery|seed phrase|(?:account|routing|social security) ?(?:no|num)|card|cvv|cvc|\bpin\b|\botp\b|one-time|iban|ssn|secret|token/i;
 const tidy = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
 const shown = e => e.getClientRects().length > 0;
 const popup = e => {                    // a menu, tip or drawer floating over the page: it is gone when the page is opened again

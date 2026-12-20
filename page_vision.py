@@ -195,5 +195,8 @@ class PageVision(probes.ProbeAdapter):
                     return None
                 added += 1
             self.live.action(target['computer'], action)
+            if adding and added == missing == len(before) and all(str(v) in ('1', 'shown') for v in before.values()):
+                self.sleep(2)   # the shop's own request has to land first
+                return None   # nothing else was asked for; opening the page again is what checks it
             done.append((explanation or action['action'])[:200])
         raise ValueError('The agent did not finish putting the page back')

@@ -122,7 +122,7 @@ GENERIC_LABEL = re.compile(r'^(?:|ok(?:ay)?|yes|confirm|continue|proceed|next|do
                            r'button|icon|arrow)$', re.I)
 # Button names that commit something but are not in RISKY_EXPLANATION's words: only when the label starts with them.
 COMMAND_LABEL = re.compile(r'^(?:post|publish|tweet|reply|share|invite|donate|transfer|unsubscribe|deactivate|trash|erase|empty trash|'
-                           r'reserve|rsvp|clear (?:all|completed|history|data))\b', re.I)
+                           r'reserve|rsvp|(?:place|increase) (?:a |my |your )?bid|bid now|book now|(?:confirm|complete) (?:the |my |your )?(?:booking|reservation|appointment)|request to join|apply now|clear (?:all|completed|history|data))\b', re.I)
 _THING = r'(?:the |this |that |these |my |your |our |his |her |their |a |an )?(?:new |selected )?'
 COMMITS = re.compile(
     r'\b(?:send(?:s|ing)? (?:it\b|' + _THING + r'(?:message|e-?mail|reply|dm|tweet|post|invite|invitation|form|money|payment)\b)|'
@@ -853,7 +853,10 @@ class AutoRun:
             return self._action_failed(sid, run, eid, action, error)
         self._settle(sid, run, eid, action, probe, changing, explanation, reply, watched=bool(watch))
         if watch:
-            (self._web_after if watch[0] is self.adapters.get('web') else self._screen_after)(sid, run, eid, watch)
+            if watch[0] is self.adapters.get('web'):
+                self._web_after(sid, run, eid, watch, risky=reply.get('target') if approved and risky_step(action, explanation, reply.get('target'), run.get('typed') or ()) else None)
+            else:
+                self._screen_after(sid, run, eid, watch)
         elif typing and run.get('before_typing'):
             self._web_after(sid, run, eid, (web, run['before_typing']), typed=True)
         return 'ok'
@@ -906,7 +909,7 @@ class AutoRun:
         if (run.get('before_typing') or {}).get('doc') != now['doc']:
             run['before_typing'] = now
 
-    def _web_after(self, sid, run, eid, watch, typed=False):
+    def _web_after(self, sid, run, eid, watch, typed=False, risky=None):
         """Record what the page's own contents say this step did: changed something, only moved to another page, or sent something off."""
         web, before = watch
         try:
@@ -922,8 +925,11 @@ class AutoRun:
         if typed:
             run.pop('before_typing', None)
             self.sessions.annotate(sid, eid, category='update')   # this site saves while you type
+        if risky is not None and found['kind'] == 'page':   # a person had to approve it, so more may have happened than opening a page
+            found = {'kind': 'sent', 'to': host_of(found['target']['to']), 'label': str(risky or 'that button'), 'posted': False}
         if found['kind'] == 'sent':
-            what = f"it sent a form to {found['to']} ({found['label'][:80]})"
+            what = (f"it sent a form to {found['to']} ({found['label'][:80]})" if found.get('posted') else
+                    f'"{found["label"][:80]}" on {found["to"]} may have sent, booked or ordered something')
             self.sessions.annotate(sid, eid, category='send')
             self.sessions.record(sid, 'irreversible_side_effect', {'id': eid, 'effects': [what]})
             self.chat.add(sid, 'system', ('This step cannot be undone: ' + what)[:3900])

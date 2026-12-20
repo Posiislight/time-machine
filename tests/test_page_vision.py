@@ -147,6 +147,13 @@ class RestoreTest(unittest.TestCase):
         vision([], live).restore(TARGET, gone, {})
         self.assertEqual(len(live.actions), 1)
 
+    def test_after_the_last_missing_item_is_added_the_helper_stops(self):
+        wander = self.step(explanation='Open the cart to check', target='My Cart')
+        for value, done in (('shown', 1), ('1', 1), ('2', 2)):   # two of them still need the quantity set
+            live = FakeLive([self.step(explanation='Add Blue Top back', target='Add to cart'), wander, {'status': 'done', 'action': None}])
+            vision([], live).restore(TARGET, {'screen:shop.example/cart#Item: Blue Top': value}, {})
+            self.assertEqual(len(live.actions), done, value)
+
     def test_adding_to_a_cart_is_still_stopped_when_nothing_was_removed(self):
         live = FakeLive([self.step(explanation='Add it', target='Add to cart')])
         with self.assertRaises(ValueError):

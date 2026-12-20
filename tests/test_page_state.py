@@ -377,6 +377,116 @@ class CartTest(Recorded):
         self.assertEqual(self.rewind()['undone'], [e['id']])
 
 
+class ReviewTest(Recorded):
+    """Holes an independent review proved: each once ended in a claim that was not true."""
+    def reset(self, **parts):
+        for k, v in parts.items():
+            self.site.kept[k] = dict(v)
+        self.site.shown = copy.deepcopy(self.site.kept)
+
+    def test_an_added_row_not_listed_on_reopening_is_not_proof_it_is_gone(self):
+        self.click(lambda: self.site.shown['rows'].__setitem__('Work', 'shown'))   # the server has it; page one does not list it
+        self.assertEqual((self.rewind()['undone'], self.evidence()), ([], []))
+
+    def test_a_changed_control_that_is_not_shown_afterwards_is_not_put_back(self):
+        self.click(lambda: (self.site.save('controls', 'Beta', 'on'), self.site.save('local', 'panel', 'open')))
+        self.site.hidden = {'Beta'}
+        self.assertEqual((self.rewind()['undone'], self.evidence()), ([], []))
+
+    def test_an_address_that_acts_when_opened_is_never_opened_again(self):
+        for address in (PAGE + '?add-to-cart=123', 'https://shop.example/cart/add/5', 'https://shop.example/item/5/delete', 'https://shop.example/logout'):
+            for change in (lambda: setattr(self.site, 'url', 'https://shop.example/about'), lambda: self.site.save('local', 'theme', str(len(self.site.opened)) + address)):
+                with self.subTest(address):
+                    self.site.url, self.site.opened = address, []
+                    e = self.click(change)
+                    self.assertNotIn(undo.classify(e), ('reversible', 'conditional'))
+                    self.assertEqual(self.site.opened, [])
+
+    def test_using_a_control_again_must_not_switch_another(self):
+        self.reset(controls={'Beta': 'off', 'Sounds': 'on'})
+        e = self.click(lambda: self.site.save('controls', 'Beta', 'on'))
+        self.site.on_set = lambda s, w: [s.save('controls', 'Beta', 'off'), s.save('controls', 'Sounds', 'off')]
+        self.assertEqual((self.undo.reverse_one(self.sid, e), self.evidence()), ('failed', []))
+
+    def test_the_helper_must_not_leave_extra_things_behind(self):
+        self.reset(rows={'Milk': 'shown', 'Eggs': 'shown'})
+        e = self.click(lambda: (self.site.kept['rows'].pop('Eggs'), self.site.shown['rows'].pop('Eggs')))
+        self.web.by_hand = Hand(lambda: [self.site.save('rows', k, 'shown') for k in ('Eggs', 'Egs')])
+        self.assertEqual((self.undo.reverse_one(self.sid, e), self.evidence()), ('failed', []))
+
+    def test_an_add_under_another_name_is_not_repeated(self):
+        self.reset(rows={'Milk': 'shown', 'Eggs': 'shown'})
+        e = self.click(lambda: (self.site.kept['rows'].pop('Eggs'), self.site.shown['rows'].pop('Eggs')))
+        tries = []
+        self.web.by_hand = Hand(lambda: tries.append(1) or self.site.save('rows', 'Eggs, large', 'shown'))
+        self.assertEqual((self.undo.reverse_one(self.sid, e), len(tries)), ('failed', 1))
+
+    def test_a_later_edit_to_a_number_or_a_date_is_not_overwritten(self):
+        old = '{"theme":"light","sessionTime":25,"dueDate":"2026-12-21T09:00:00Z","itemCount":2}'
+        for a, b in (('25', '50'), ('2026-12-21', '2027-01-30'), ('Count":2', 'Count":7')):
+            with self.subTest(b):
+                self.site.save('local', 'prefs', old)
+                self.click(lambda: self.site.save('local', 'prefs', old.replace('light', 'dark')))
+                later = old.replace('light', 'dark').replace(a, b)
+                self.site.save('local', 'prefs', later)
+                self.assertEqual(self.rewind()['stopped']['reason'], 'drift')
+                self.assertEqual(self.site.kept['local']['prefs'], later)
+
+    def test_a_link_to_another_page_is_not_a_change_because_of_what_loading_saved(self):
+        for k in ('fontsLoaded', 'user_country', 'pageview_settings'):
+            with self.subTest(k):
+                self.site.url, self.site.doc = PAGE, 1
+                def go():
+                    self.site.url, self.site.doc = 'https://shop.example/about', 2
+                    self.site.save('local', k, '1')
+                self.assertEqual(self.click(go)['probe']['target']['kind'], 'page')
+
+    def test_sign_in_values_under_plain_names_are_never_recorded(self):
+        e = self.click(lambda: (self.site.save('controls', 'Beta', 'on'), self.site.save('local', 'user', '{"name":"Ada","accessToken":"SECRET-9f8"}'),
+                                self.site.save('cookies', 'remember_me|x|/', {'value': 'OPAQUE-77aa'}), self.site.save('local', 'key', 'a8F3kL0pQz7YtR2wXv9Bn4Mc6Hd1Js5G')))
+        self.assertFalse(any(s in str(e) for s in ('SECRET-9f8', 'OPAQUE-77aa', 'a8F3kL0')))
+
+    def test_a_booking_bid_or_invitation_is_never_shown_as_reversible(self):
+        for label, posted in (('Confirm booking', False), ('Place bid', False), ('Confirm', False), ('Confirm', True), ('Invite', True), ('Buy now', True), ('Share', True), ('Complete reservation', False)):
+            with self.subTest(label, posted=posted):
+                self.reset(rows={'Milk': 'shown'})
+                self.site.url, self.site.doc = PAGE, 1
+                self.site.clicked = {'tag': 'button', 'submits': posted, 'method': 'post' if posted else '', 'label': label}
+                def go():
+                    self.site.doc = 2
+                    if posted:
+                        self.site.save('rows', 'bob pending ' + label, 'shown')
+                    else:
+                        self.site.url = 'https://shop.example/booking/55/done'
+                self.assertEqual(undo.classify(self.click(go)), 'irreversible')
+
+    def test_a_risky_step_a_person_approved_is_never_called_a_page_visit(self):
+        for label, expected in (('Confirm', 'irreversible'), ('Next article', 'conditional')):
+            with self.subTest(label):
+                self.site.url, self.site.doc, self.site.clicked = PAGE, 1, None
+                self.click(lambda: None)
+                def go():
+                    self.site.url, self.site.doc = 'https://shop.example/booking/55/confirmed', 2
+                self.site.step = go
+                self.agent._dispatch(self.sid, self.agent._runs[self.sid], {'explanation': f'Click {label} to finish the booking' if label == 'Confirm' else 'Click ' + label, 'target': label, 'page_url': PAGE,
+                                     'action': {'action': 'left_click', 'coordinate': [5, 5]}}, approved=True, category='unknown', key=label)
+                self.assertEqual(undo.classify(self.sessions.effects(self.sid)[-1]), expected)
+
+    def test_the_agent_asks_before_a_booking_or_a_bid(self):
+        from autorun import risky_step
+        for label in ('Place bid', 'Complete reservation', 'Confirm appointment', 'Book now', 'Request to join', 'Apply now'):
+            self.assertTrue(risky_step({'action': 'left_click', 'coordinate': [1, 2]}, 'Click the button', label), label)
+        for label in ('Dark', 'Bookmarks', 'Apply filters'):
+            self.assertFalse(risky_step({'action': 'left_click', 'coordinate': [1, 2]}, 'Click the button', label), label)
+
+    def test_two_controls_with_one_name_are_not_mixed_up(self):
+        self.reset(controls={'Email': 'off', 'Email ~2': 'on', 'Beta': 'off'})
+        self.click(lambda: self.site.save('controls', 'Email', 'on'))
+        self.site.kept['controls'] = {'Email': 'on', 'Beta': 'off'}   # only the second one is on the page now
+        self.site.on_set = lambda s, w: [s.save('controls', k, v) for k, v in w.items()]
+        self.assertEqual((self.rewind()['undone'], self.site.kept['controls']['Email']), ([], 'on'))
+
+
 class Hand:
     """Stands in for the helper that clicks through the site."""
     def __init__(self, act):
