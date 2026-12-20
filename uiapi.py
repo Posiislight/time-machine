@@ -409,7 +409,7 @@ class UiApi:
         marks = self.rt['branches'].checkpoints(sid)
         tag = {m['position']: f"C{m['ordinal']}" for m in reversed(marks)}
         effects = [{'id': e['id'], 'seq': e['seq'], 'tool': e.get('tool') or e['kind'], 'description': e['detail'], 'title': effect_title(e),
-                    'reversibility': ui_kind(e), 'status': e['status'], 'waiting': waiting_for(e), 'checkpoint': tag.get(i + 1),
+                    'reversibility': ui_kind(e), 'page': page_step(e), 'status': e['status'], 'waiting': waiting_for(e), 'checkpoint': tag.get(i + 1),
                     'significant': significant(e, undo_rules.classify(e)),
                     'time': (e.get('response') or {}).get('demo_time') or '',
                     'flagged': e['status'] in ('not_completed', 'unknown', 'awaiting_approval')
@@ -628,7 +628,7 @@ class UiApi:
             e = by_id[s['effect']]
             how = (f"{s['call']['tool']}({', '.join(f'{k}={v}' for k, v in sorted((s['call'].get('args') or {}).items()))})"
                    if s.get('call') else ' · '.join(f'{_name(k)} ← {_show(v)}' for k, v in (s.get('expected_changes') or {}).items() if v is not None))
-            steps.append({**s, 'title': effect_title(e), 'seq': number[e['id']], 'tool': e.get('tool') or e['kind'], 'reversibility': undo_rules.classify(e),
+            steps.append({**s, 'page': page_step(e), 'title': effect_title(e), 'seq': number[e['id']], 'tool': e.get('tool') or e['kind'], 'reversibility': undo_rules.classify(e),
                           'how': how if s.get('source') not in NOT_RUN else '', 'inverse': e.get('inverse'),
                           'labels': _labels(sorted(s.get('expected_changes') or {})),
                           'runnable': s.get('source') not in NOT_RUN, 'depends_on': s.get('depends_on') or [],

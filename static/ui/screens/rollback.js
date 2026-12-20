@@ -16,6 +16,7 @@ function stepBadge(step) {
   if (step.source === 'unsupported') return chip('Cannot be undone automatically', 'bad', 'circle-x');
   if (step.source === 'held_back' || step.runnable === false) return chip('Left in place', 'warn', 'circle-pause');
   if (step.source === 'demo') return chip('Simulated', 'warn', 'film');
+  if (step.page) return chip('Goes back to this page', 'neutral', 'history');
   const [tone, glyph, label] = STEP_BADGE[step.reversibility] || ['neutral', 'rotate-ccw', 'Planned'];
   return chip(label, tone, glyph);
 }
@@ -107,7 +108,7 @@ export async function rollbackScreen({ params, query }) {
 
   const c = view.counts;
   const stats = h('div', { class: 'stats' },
-    statTile(c.scope, target ? `actions after C${target.ordinal}` : 'actions in scope'), statTile(will.count, 'will be reversed', 'ok'),
+    statTile(c.scope, target ? `actions after C${target.ordinal}` : 'actions in scope'), statTile(will.count - will.steps.filter(s => s.page).length, 'will be reversed', 'ok'),
     c.unsupported ? statTile(c.unsupported, 'cannot be undone automatically', 'bad') : null, c.held_back ? statTile(c.held_back, 'left in place', 'warn') : null,
     statTile(c.unchanged, 'stay unchanged'), statTile(c.conditional, 'conditional inverse', c.conditional ? 'warn' : null),
     statTile(c.irreversible, 'irreversible side effect', c.irreversible ? 'bad' : null));

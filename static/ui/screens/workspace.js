@@ -450,7 +450,7 @@ export async function workspaceScreen({ params, query }) {
     else {
       mount(rewindSlot, h('div', { class: 'rewind-cta', role: 'status' },
         h('div', { class: 'outcome-text' }, h('strong', null, 'This task has ended'),
-          h('span', null, `${offer.ids.length} ${offer.ids.length === 1 ? 'change' : 'changes'} can be rewound. You see the plan first; nothing runs until you confirm.`)),
+          h('span', null, `${offer.text} You see the plan first; nothing runs until you confirm.`)),
         button('Rewind', { kind: 'primary', icon: 'history', onClick: () => go(path('/rollback', { effects: offer.ids.join(','), rewind: '1' })) })));
     }
   }

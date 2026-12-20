@@ -32,6 +32,13 @@ class RewindOfferTests(unittest.TestCase):
         for status in ('finished', 'incomplete', 'stopped', 'failed', 'interrupted'):
             self.assertEqual(self.offer(status, effects)['ids'], ['b', 'c'], status)
 
+    def test_going_to_another_page_is_never_counted_as_a_change(self):
+        page = {**step('p', 'conditional'), 'page': True}
+        said = lambda *effects: self.offer('finished', list(effects))['text']
+        self.assertEqual(said(page, step('b', 'conditional'), {**page, 'id': 'q'}), '1 change can be put back, and 2 page visits can be retraced.')
+        self.assertEqual(said(page), 'No change to put back. 1 page visit can be retraced.')
+        self.assertEqual(said(step('a', 'reversible'), step('b', 'reversible')), '2 changes can be put back, newest first.')
+
     def test_no_offer_while_working_or_simulated_or_rolling_back(self):
         effects = [step('b', 'reversible')]
         for status in ('running', 'awaiting approval', 'recovering', 'simulated', 'not started'):
