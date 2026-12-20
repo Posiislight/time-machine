@@ -337,6 +337,26 @@ class CartTest(Recorded):
         self.undo.reverse_one(self.sid, e)
         self.assertEqual(self.web.by_hand.asked, {'web:shop.example#Striped top': '1'})
 
+    def test_an_add_the_site_missed_is_tried_once_more(self):
+        self.cart(Striped_top=1, Noir_jacket=1)
+        e = self.click(lambda: self.cart(Noir_jacket=1))
+        tries = []
+        self.web.by_hand = Hand(lambda: tries.append(1) or len(tries) == 2 and self.cart(Striped_top=1, Noir_jacket=1))
+        self.assertEqual((self.undo.reverse_one(self.sid, e), len(tries)), (None, 2))
+
+    def test_it_is_tried_twice_at_most_and_then_reported(self):
+        self.cart(Striped_top=1, Noir_jacket=1)
+        e = self.click(lambda: self.cart(Noir_jacket=1))
+        tries = []
+        self.web.by_hand = Hand(lambda: tries.append(1))
+        self.assertEqual((self.undo.reverse_one(self.sid, e), len(tries), self.evidence()), ('mismatch', 2, []))
+
+    def test_a_title_shown_three_times_is_one_landmark(self):
+        self.site.kept.update(controls={'The Book': 'on'}, rows={}, headings=['The Book', 'The Book'])
+        self.site.shown = copy.deepcopy(self.site.kept)
+        e = self.click(lambda: self.site.save('local', 'theme', 'navy'))
+        self.assertEqual(self.rewind()['undone'], [e['id']])
+
     def test_putting_one_thing_back_must_not_change_another(self):
         self.cart(Striped_top=1, Noir_jacket=1)
         e = self.click(lambda: self.cart(Striped_top=3, Noir_jacket=1))

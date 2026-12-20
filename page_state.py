@@ -191,6 +191,7 @@ class PageState(probes.ProbeAdapter):
                     now[key] = brief(_cookie(new))
         steady = [k for k in b['controls'] if b['controls'][k] == a['controls'].get(k)][:6] + [r for r in b['rows'] if r in a['rows']][:6] + \
                  [h for h in b['headings'] if h in a['headings']][:4]
+        steady = list(dict.fromkeys(steady))   # a title shown three times is one landmark
         others = {'controls': {k: v for k, v in b['controls'].items() if a['controls'].get(k) == v and k not in restless.get('controls', ())},
                   'rows': [k for k in b['rows'] if k in a['rows'] and k not in restless.get('rows', ())]}
         if any(was.get(k) == now.get(k) for k in changed):   # nothing can be put back, or claimed, where nothing differs
@@ -208,9 +209,9 @@ class PageState(probes.ProbeAdapter):
         """The recorded keys as the page has them now. A control that is not on the page is UNSEEN, never assumed."""
         if address(state['url']) != address(target['url']):
             raise Unclear(f"{target['url']} opened another page instead ({address(state['url'])})")
-        steady = target.get('steady') or []
+        steady = set(target.get('steady') or [])
         seen = set(state['controls']) | set(state['rows']) | set(state['headings'])
-        if len(seen & set(steady)) * 2 < len(steady):   # an error page or a sign-in wall has no rows either: that is not "removed"
+        if len(seen & steady) * 2 < len(steady):   # an error page or a sign-in wall has no rows either: that is not "removed"
             raise Unclear('The page did not show what it showed before, so nothing on it can be compared')
         host = _host(target['url'])
         out = {}
@@ -299,8 +300,12 @@ class PageState(probes.ProbeAdapter):
             host = _host(url)
             ask = {**{f'web:{host}#{k}': v for k, v in left.items()}, **{f'web:{host}#{k}': v for k, v in rows.items()}}
             now = {**{f'web:{host}#{k}': state['controls'].get(k) for k in left}, **{f'web:{host}#{k}': state['controls'].get(k, 'shown') for k in rows if k in state['rows'] or k in state['controls']}}
-            self.by_hand.restore(target, ask, now)
-            self._nothing_else(target, state, self.live.page(computer, {'open': url, 'calm': True}))
+            for _ in range(2):
+                self.by_hand.restore(target, ask, now)
+                fresh = self.live.page(computer, {'open': url, 'calm': True})
+                self._nothing_else(target, state, fresh)
+                if self._values(target, fresh) != self._values(target, state):
+                    break   # something moved, so doing it again could do it twice; only an attempt the site missed entirely is repeated
         return None
 
     def _nothing_else(self, target, before, now):
