@@ -4,6 +4,7 @@ import { icon } from '../icons.js';
 import { get, post } from '../api.js';
 import { go } from '../router.js';
 import { chip, modal, segmented, stateTable } from '../components.js';
+import { reversal, NOTHING_TO_UNDO } from '../rewind.js';
 import { workspaceScreen } from './workspace.js';
 import { pad, plural, toggle, checkbox, callout, statTile } from './common.js';
 
@@ -29,12 +30,14 @@ export async function rollbackScreen({ params, query }) {
   const effects = query.effects ? query.effects.split(',').filter(Boolean) : null;
   const preview = await get('/api/ui/rollback/preview', { id, checkpoint: query.checkpoint, effects: effects ? effects.join(',') : null });
   const { plan, view } = preview;
+  const will = reversal(preview);
   const approvals = new Set();
   let showSame = false, busy = false;
   const error = h('p', { class: 'inline-error' });
 
   const target = view.target;
   const title = target ? `Rewind main to checkpoint C${target.ordinal}`
+    : query.rewind ? 'Rewind this task'
     : (effects && effects.length === 1 && view.steps.length > 1 ? `Undo #${pad(view.steps[view.steps.length - 1].seq)} and ${plural(view.steps.length - 1, 'dependent')}`
       : `Undo ${plural(view.steps.length, 'action')}`);
   const sub = target ? [`C${target.ordinal}`, target.after ? `after #${pad(target.after.seq)} “${target.after.detail}”` : null, target.after && target.after.time, view.host].filter(Boolean).join(' · ')
@@ -52,7 +55,7 @@ export async function rollbackScreen({ params, query }) {
       }));
 
   // ---- left column: steps, what stays, irreversible side effects --------------------------------------------------
-  const steps = view.steps.map((s, i) => {
+  const steps = will.steps.map((s, i) => {
     const needs = s.needs_approval;
     return h('li', { class: 'seq' },
       h('span', { class: 'seq-n' }, String(i + 1)),
@@ -60,11 +63,14 @@ export async function rollbackScreen({ params, query }) {
         h('div', { class: 'seq-line' }, h('span', { class: 'mono faint' }, '#' + pad(s.seq)), h('strong', { title: s.detail }, s.title || s.detail), h('span', { class: 'grow' }), stepBadge(s)),
         s.how ? h('div', { class: 'seq-how mono' }, icon('corner-down-right', 11), h('span', null, s.how)) : null,
         s.reversibility === 'conditional' ? h('div', { class: 'seq-note warn' }, 'Reversal is conditional: it only runs while the current values are what the agent left, and the app may still refuse it.') : null,
-        s.source === 'unsupported' ? h('div', { class: 'seq-note bad' }, s.note || 'No way to reverse this action was found; a person may need to undo it in the app.') : null,
-        s.held_back_by ? h('div', { class: 'seq-note warn' }, 'Left in place: a later step that depends on it cannot be undone, so undoing this one would leave the app inconsistent.') : null,
         needs ? h('label', { class: 'seq-approve' }, checkbox(approvals.has(s.id), 'Approve step ' + (i + 1), on => { on ? approvals.add(s.id) : approvals.delete(s.id); refreshFoot(); }),
           h('span', null, 'I approve this step. ' + ((s.preconditions || []).join(' ') || ''))) : null));
   });
+
+  const notReversed = will.left.length ? h('section', { class: 'rb-sec' }, h('span', { class: 'eyebrow' }, 'Will not be reversed'),
+    h('div', { class: 'stay' }, will.left.map(s => h('div', { class: 'stay-row' }, stepBadge(s), h('span', { class: 'mono faint' }, '#' + pad(s.seq)),
+      h('span', { class: 'grow', title: s.detail }, s.title || s.detail),
+      h('span', { class: 'faint' }, s.held_back_by ? 'a later step that depends on it cannot be undone' : s.note || 'nothing to reverse'))))) : null;
 
   const unchanged = view.unchanged.length ? h('section', { class: 'rb-sec' }, h('span', { class: 'eyebrow' }, 'Stays unchanged'),
     h('div', { class: 'stay' }, view.unchanged.map(u => h('div', { class: 'stay-row' }, icon('circle-check', 14, 'var(--tx-2)'), h('span', { class: 'mono faint' }, '#' + pad(u.seq)),
@@ -76,16 +82,16 @@ export async function rollbackScreen({ params, query }) {
       h('a', { class: 'link', href: '#/s/' + id + '/irreversible?effect=' + encodeURIComponent(k.effect) }, 'Compensation options'))))) : null;
 
   const left = h('div', { class: 'rb-left' },
-    h('div', { class: 'rb-sec-head' }, h('span', { class: 'eyebrow' }, 'Will be reversed · runs in this order'), h('span', { class: 'faint' }, 'Independent actions are kept')),
-    steps.length ? h('ol', { class: 'seq-list' }, steps) : h('div', null, h('p', { class: 'muted' }, 'Nothing needs to be reversed: the actions in this range have already been undone or only read data.'),
+    steps.length ? h('div', { class: 'rb-sec-head' }, h('span', { class: 'eyebrow' }, 'Will be reversed · runs in this order'), h('span', { class: 'faint' }, 'Independent actions are kept')) : null,
+    steps.length ? h('ol', { class: 'seq-list' }, steps) : h('div', null, h('p', null, h('strong', null, NOTHING_TO_UNDO + '.')), h('p', { class: 'muted' }, 'Nothing will be changed.'),
       target ? h('button', { type: 'button', class: 'link', on: { click: () => go('/s/' + id + '/forward?checkpoint=' + encodeURIComponent(query.checkpoint)) } },
         `Roll forward to C${target.ordinal} instead`) : null),
-    unchanged, irreversible);
+    notReversed, unchanged, irreversible);
 
   // ---- right column: expected state ------------------------------------------------------------------------------------
   const table = h('div', { class: 'rb-table' });
   const renderTable = () => {
-    const rows = [...view.expected, ...(showSame ? view.expected_same : [])].map(r => ({ field: r.field, before: r.now, after: r.after, tone: r.tone }));
+    const rows = [...(will.count ? view.expected : []), ...(showSame ? view.expected_same : [])].map(r => ({ field: r.field, before: r.now, after: r.after, tone: r.tone }));
     table.replaceChildren(rows.length ? h('div', { class: 'rb-cols' }, h('span', null, 'Field'), h('span', null, 'Now (live)'), h('span', null, 'After rollback')) : h('p', { class: 'muted' }, 'No recorded values change.'),
       ...(rows.length ? [stateTable(rows)] : []));   // replaceChildren(null) would print "null"
   };
@@ -96,12 +102,12 @@ export async function rollbackScreen({ params, query }) {
     table,
     h('div', { class: 'legend-row' }, h('span', { class: 'lg ok' }, view.demo ? 'restored (simulated)' : 'restored, then read back'), h('span', { class: 'lg warn' }, 'conditional'), h('span', { class: 'lg' }, 'unchanged')),
     h('section', { class: 'rb-sec' }, h('span', { class: 'eyebrow' }, 'Verification after rollback'),
-      h('p', { class: 'muted' }, view.demo ? `In a real session Time Machine reads the app back after each inverse and compares ${plural(view.expected.length, 'field')}. Here the read-back is simulated from the script.`
+      h('p', { class: 'muted' }, !will.count ? 'Nothing will be reversed, so there is nothing to check.' : view.demo ? `In a real session Time Machine reads the app back after each inverse and compares ${plural(view.expected.length, 'field')}. Here the read-back is simulated from the script.`
         : `Time Machine reads the app back after each inverse and compares ${plural(view.expected.length, 'field')} against ${target ? 'C' + target.ordinal : 'the recorded state'}. Anything it can’t read is reported as unverified — never as restored.`)));
 
   const c = view.counts;
   const stats = h('div', { class: 'stats' },
-    statTile(c.scope, target ? `actions after C${target.ordinal}` : 'actions in scope'), statTile(c.reversed, 'will be reversed', 'ok'),
+    statTile(c.scope, target ? `actions after C${target.ordinal}` : 'actions in scope'), statTile(will.count, 'will be reversed', 'ok'),
     c.unsupported ? statTile(c.unsupported, 'cannot be undone automatically', 'bad') : null, c.held_back ? statTile(c.held_back, 'left in place', 'warn') : null,
     statTile(c.unchanged, 'stay unchanged'), statTile(c.conditional, 'conditional inverse', c.conditional ? 'warn' : null),
     statTile(c.irreversible, 'irreversible side effect', c.irreversible ? 'bad' : null));
@@ -114,12 +120,12 @@ export async function rollbackScreen({ params, query }) {
       `This plan is computed from recorded snapshots. ${view.host || 'The site'} stays exactly as it is until you confirm. ` + (view.paused ? 'The agent is paused.' : 'The agent is not paused: pause it first if it might act while the rollback runs.'), 'eye'), blocked),
     stats, h('div', { class: 'rb-grid' }, left, right), error);
 
-  const needsApproval = () => view.steps.filter(s => s.needs_approval && !approvals.has(s.id)).length;
+  const needsApproval = () => will.steps.filter(s => s.needs_approval && !approvals.has(s.id)).length;
   let dialog;
   const actions = () => [
     { label: 'Cancel', kind: 'ghost' },
     ...(target && !query.onto ? [{ label: 'Rewind & create branch', icon: 'git-branch-plus', onClick: () => { go('/s/' + id + '/branches?checkpoint=' + encodeURIComponent(query.checkpoint)); return 'quiet'; } }] : []),
-    { label: busy ? 'Starting rollback…' : 'Confirm rollback', kind: 'primary', icon: busy ? 'loader-circle' : 'history', disabled: busy || plan.blocked || !view.steps.length || needsApproval() > 0, onClick: confirm },
+    ...(will.count ? [{ label: busy ? 'Starting rollback…' : 'Confirm rollback', kind: 'primary', icon: busy ? 'loader-circle' : 'history', disabled: busy || plan.blocked || needsApproval() > 0, onClick: confirm }] : []),
   ];
   function refreshFoot() { if (dialog) dialog.setActions(actions()); }
 
@@ -133,7 +139,7 @@ export async function rollbackScreen({ params, query }) {
   }
 
   const footNote = h('span', { class: 'foot-note' }, icon('clock', 13), h('span', null,
-    `${plural(view.steps.length, 'inverse operation')}${needsApproval() ? ' · ' + plural(needsApproval(), 'step') + ' need your approval' : ''}` + (view.demo ? ' · simulated' : view.paused ? ' · the agent stays paused until you resume' : '')));
+    `${plural(will.steps.length, 'inverse operation')}${needsApproval() ? ' · ' + plural(needsApproval(), 'step') + ' need your approval' : ''}` + (view.demo ? ' · simulated' : view.paused ? ' · the agent stays paused until you resume' : '')));
   dialog = modal('Rollback preview', body, actions(), { width: 1060, head, flush: true, foot: footNote, onClose: () => go('/s/' + id) });
   const screen = backdrop;
   const inner = backdrop.cleanup;

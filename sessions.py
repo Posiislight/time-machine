@@ -5,6 +5,7 @@ External effects belong to a lineage and survive every branch.
 """
 import hashlib
 import json
+import re
 import uuid
 
 
@@ -387,7 +388,8 @@ class Sessions:
                     value['state'] = {'snapshot': value['state']['snapshot'], 'sandbox': None, 'restore': 'pending'}
             original['resources'] = kept
             original['historical_observations'] = observations
-            original['title'] += ' / recovered'
+            # a copy is made for every rewind, even one that reverses nothing: never call it recovered
+            original['title'] = re.sub(r'(?: / (?:recovered|rewind copy))+$', '', original['title']) + ' / rewind copy'
             branch = uuid.uuid4().hex
             db.execute('INSERT INTO sessions VALUES(?,?,?,?)', (branch, row['lineage'], cid, encoded(original)))
             self._event(db, {'id': branch, 'lineage': row['lineage']}, 'rewound', {'checkpoint': cid, 'receipt': receipt})

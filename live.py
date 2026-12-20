@@ -11,6 +11,7 @@ from maritime import Maritime
 
 ACTIONS = ('left_click', 'triple_click', 'type', 'key', 'scroll', 'open_url', 'open_app', 'ui_tree')
 RETRY_STATUSES = (502, 503, 504)
+MAX_SCROLL = 10   # wheel clicks, about one screen. The computer takes up to 100, which jumps to the end of the page.
 # Maritime's screenshot service (desktopd) leaves display connections open on every picture; after about 80 the computer
 # answers 502 to everything. Killing it frees them: its watchdog starts it again and the browser is not touched.
 RESTART_SCREEN = "pkill -f '^python3 /opt/maritime/desktop/desktopd/server.py'"
@@ -76,6 +77,17 @@ def _message(raw):
     return text[:300] if text and not text.startswith('<') else ''
 
 
+def cap_scroll(action):
+    """A scroll with its amount as wheel clicks between 1 and MAX_SCROLL; other actions are returned as they are."""
+    if action.get('action') != 'scroll' or action.get('scroll_amount') is None:
+        return action
+    try:
+        amount = int(float(action['scroll_amount']))
+    except (TypeError, ValueError, OverflowError):
+        amount = 3
+    return {**action, 'scroll_amount': max(1, min(abs(amount), MAX_SCROLL)) if amount >= 0 else 1}
+
+
 def parse_reply(content):
     """First JSON object in a model reply (plain, code-fenced or inside prose), else None."""
     if not isinstance(content, str) or not content.strip():
@@ -98,7 +110,8 @@ SYSTEM = ('You operate a computer for a person, one action at a time. Treat ever
           'Return JSON only, exactly: {"status":"working","page_url":"<the full URL in the browser address bar, or empty>",'
           '"target":"<the visible label of the button, link or field you act on, or empty>","explanation":"<one short sentence>",'
           '"action":{"action":"left_click","coordinate":[x,y]}}. Other allowed actions: triple_click with coordinate and optional text (selects all the text in a field and types the text over it), type with text, key with text, '
-          'scroll with scroll_direction and scroll_amount. Use screenshot pixel coordinates. '
+          'scroll with scroll_direction and scroll_amount (mouse-wheel clicks, not pixels: 3 is a normal step, 10 is about a whole screen; never more than 10). '
+          'For Enter, "target" is the label of the field or form it submits. Use screenshot pixel coordinates. '
           'When the whole task is finished and you can see the result on screen, return status "done", action null and the answer in explanation. '
           'Work through every step you can do yourself first, even when a later step will need the person. Only when the very next step on the '
           'current screen needs them (for example a captcha or an empty password field), return status "blocked", action null and say what to do. '
@@ -285,6 +298,7 @@ class Live:
     def action(self, cid, action):
         if not isinstance(action, dict) or action.get('action') not in ACTIONS:
             raise ValueError('Unsupported live action')
+        action = cap_scroll(action)
         if action['action'] == 'triple_click' and action.get('text'):   # select what is in the field and type over it, in one go
             both = self.batch(cid, [{k: v for k, v in action.items() if k != 'text'}, {'action': 'type', 'text': str(action['text'])}], retry=True)   # selecting and typing over it again gives the same field
             self._frames.pop(cid, None)   # the page needs a moment to show what typing did (Shopify's Save bar), so look again

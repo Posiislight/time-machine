@@ -62,7 +62,7 @@ class Gate:
             raise ValueError('Action not found')
         return found
 
-    def begin(self, sid, action, probe=None):
+    def begin(self, sid, action, probe=None, approved=False, record_wait=True):
         if action.get('category') == 'read' and action.get('channel') != 'recovery':
             self.reads[sid] += 1
             return {'decision': 'allow', 'effect': None}
@@ -70,7 +70,7 @@ class Gate:
             return {'decision': 'refuse', 'effect': None, 'reason': 'Session is paused'}
         with self.lock:
             try:
-                return self._begin(sid, action, probe)
+                return self._begin(sid, action, probe, approved, record_wait)
             except Exception as error:   # fail closed: nothing is forwarded without its intent on record
                 log.exception('Gate.begin failed')
                 return {'decision': 'refuse', 'effect': None, 'reason': f'Time Machine unavailable: {error}'}
@@ -92,19 +92,19 @@ class Gate:
         seen = self.observed.latest(action['server'], resources[0])
         return seen['values'] if seen else None
 
-    def _begin(self, sid, action, probe):
+    def _begin(self, sid, action, probe, approved=False, record_wait=True):
         key = action['args_hash']
         effects = self.sessions.policy_effects(sid, key, action['server'], action['tool'])
         waiting = [e for e in effects if e.get('args_hash') == key and e['status'] == 'awaiting_approval']
         ticket = next((e for e in waiting if e.get('approval') == 'approved'), None)
         decision = policy.decide(action, effects, self.settings,
-                                 approved=ticket is not None or action.get('channel') == 'recovery')
+                                 approved=approved or ticket is not None or action.get('channel') == 'recovery')
         meta = {k: action[k] for k in META if action.get(k) is not None}
         if decision['decision'] == 'refuse':
             return {**decision, 'effect': None}
         if decision['decision'] == 'require_approval':
-            if waiting:
-                return {**decision, 'effect': waiting[0]['id']}
+            if waiting or not record_wait:
+                return {**decision, 'effect': waiting[0]['id'] if waiting else None}
             eid = self.sessions.effect(sid, self._key(action, effects), kind_of(action['category']), 'awaiting_approval',
                                        describe(action), meta=meta)
             return {**decision, 'effect': eid}

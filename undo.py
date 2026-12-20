@@ -29,11 +29,13 @@ def classify(effect):
     inverse, tier = _inverse(effect), tier_of(effect)
     if effect['status'] in ('pending', 'unknown', 'held'):
         return 'unresolved'
+    if effect['status'] in ('not_completed', 'awaiting_approval'):
+        return 'not-run'   # it never ran, so there is nothing that could or could not be undone
     if effect['kind'] in ('message', 'payment'):
         return 'irreversible'
     if effect.get('category') == 'read' and effect['status'] == 'completed':
         return 'read-only'   # a call classified as a read changed nothing there is to put back
-    if (effect['status'] == 'completed' and effect.get('category') == 'unknown' and not effect.get('probe')
+    if (effect['status'] == 'completed' and effect.get('category') in ('unknown', 'update') and not effect.get('probe')
             and not inverse):
         return 'unobserved'   # nothing watched it: whether it changed anything is not known, so it is kept, not "irreversible"
     if effect.get('probe') and not effect.get('changed'):
@@ -156,7 +158,8 @@ class Undo:
             if e.get('probe') and e['status'] == 'completed':
                 adapter = self._adapter(e)
                 try:
-                    snapshot = adapter.read(e['probe'].get('target'))
+                    # a preview must not touch the outside world: an adapter whose read reloads a page offers peek()
+                    snapshot = getattr(adapter, 'peek', adapter.read)(e['probe'].get('target'))
                 except Exception as error:   # unreadable means drift can't be ruled out
                     reasons.append(f"{e['detail']}: could not read {e['source']} ({error})")
                 else:   # only keys this undo touches, so unrelated activity keeps the receipt valid

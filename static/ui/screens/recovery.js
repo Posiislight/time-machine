@@ -14,7 +14,7 @@ const OUTCOME_PILL = { 'Confirmed restored': 'Successfully restored', 'Reported 
 const stepIcon = state => RESTORED.includes(state) ? icon('circle-check', 17, 'var(--ok)') : state === 'running' ? h('span', { class: 'spin' }, icon('loader-circle', 17, 'var(--info)'))
   : state === 'queued' ? icon('circle-dashed', 17, 'var(--tx-3)') : state === 'not run' ? icon('circle-minus', 17, 'var(--tx-3)')
   : state === 'held_back' ? icon('circle-pause', 17, 'var(--warn)') : icon('circle-x', 17, 'var(--bad)');
-const stateText = (state, sim) => RESTORED.includes(state) ? (sim ? 'simulated' : state === 'Confirmed restored' ? 'verified' : 'reported') : state === 'running' ? 'running' : state === 'queued' ? 'queued' : state === 'not run' ? 'not run' : state === 'held_back' ? 'left in place' : state.toLowerCase();
+const stateText = (state, sim) => RESTORED.includes(state) ? (sim ? 'simulated' : state === 'Confirmed restored' ? 'verified' : 'checked on the page') : state === 'running' ? 'running' : state === 'queued' ? 'queued' : state === 'not run' ? 'not run' : state === 'held_back' ? 'left in place' : state.toLowerCase();
 
 function auditText(e) {
   const d = e.detail || {};
@@ -81,14 +81,14 @@ export async function recoveryScreen({ params, query }) {
     const legend = h('div', { class: 'seg-legend' },
       h('span', { class: 'lg ok' }, `${p.done} completed`), h('span', { class: 'lg info' }, `${p.running} running`), h('span', { class: 'lg' }, `${p.queued} pending`),
       h('span', { class: 'lg bad' }, `${p.failed} failed`), p.not_run ? h('span', { class: 'lg' }, `${p.not_run} not run`) : null,
-      h('span', { class: 'lg shield' }, icon(sim ? 'film' : 'shield-check', 12), `${verified} / ${p.fields.length} checks ${sim ? 'simulated' : 'verified'}`));
+      h('span', { class: 'lg shield' }, icon(sim ? 'film' : 'shield-check', 12), `${verified} / ${p.fields.length} checks ${sim ? 'simulated' : p.page_checked ? 'checked on the page' : 'verified'}`));
     const list = h('div', { class: 'ops' }, p.steps.map((st, i) => h('div', { class: ['op', st.state === 'running' && 'on'] },
       h('span', { class: 'op-ico' }, stepIcon(st.state)),
       h('div', { class: 'op-body' },
         h('div', { class: 'op-line' }, h('span', { class: 'faint mono' }, String(i + 1)), h('strong', { title: st.detail }, st.title || st.detail || st.step), h('span', { class: 'grow' }),
           h('span', { class: ['mono', 'op-state', RESTORED.includes(st.state) ? 'ok' : ['queued', 'running', 'not run', 'held_back'].includes(st.state) ? '' : 'bad'] }, (st.seconds ? st.seconds + ' s · ' : '') + stateText(st.state, sim))),
         st.how || st.seq ? h('div', { class: 'op-how mono' }, icon('corner-down-right', 11), h('span', null, [st.how, st.seq ? 'undoes #' + st.seq : null].filter(Boolean).join(' · '))) : null))));
-    const chips = p.fields.length ? h('div', { class: 'vp' }, h('span', { class: 'eyebrow' }, 'Verification progress'),
+    const chips = p.fields.length ? h('div', { class: 'vp' }, h('span', { class: 'eyebrow' }, p.page_checked ? 'Checks on the page' : 'Verification progress'),
       h('div', { class: 'vp-chips' }, p.fields.map(f => chip(f.field, f.state === 'verified' ? 'ok' : f.state === 'running' ? 'info' : f.state === 'failed' ? 'bad' : 'neutral',
         f.state === 'verified' ? 'check' : f.state === 'running' ? 'loader-circle' : f.state === 'failed' ? 'x' : 'circle-dashed')))) : null;
     const connected = !!(S.frame && S.frame.connected);
@@ -111,15 +111,24 @@ export async function recoveryScreen({ params, query }) {
     const tone = rep.tone;
     const accepted = S.audit.some(e => e.kind === 'discrepancy_accepted');
     const branchName = query.branch || (S.session.branches.find(b => b.status === 'draft' && rep.args && b.checkpoint === rep.args.checkpoint) || {}).name;
-    const verifiedAll = tone === 'ok' && !rep.counts.mismatch && !rep.counts.unverified && !rep.simulated;
+    const verifiedAll = tone === 'ok' && !rep.counts.mismatch && !rep.counts.unverified && !rep.simulated && !rep.page_checked;
     const summary = [
       rep.checks ? `${rep.counts.match} of ${rep.checks} ${rep.simulated ? 'simulated checks' : 'checks'} match ${rep.target}` : `No values were compared`,
       rep.counts.mismatch ? plural(rep.counts.mismatch, 'mismatch', 'mismatches') : null, rep.counts.unverified ? `${rep.counts.unverified} unverified` : null,
       `${rep.operations.done} of ${rep.operations.total} inverse operations succeeded`, `finished ${clock(rep.finished)}`, duration(rep.duration), rep.run,
       rep.paused ? 'agent stays paused' : null].filter(Boolean).join(' · ');
     const resume = async name => {
-      S.busy = true; render();
-      try { if (name) await post('/api/ui/branch/activate', { session: id, name }); await post('/api/ui/session/resume', { session: id }); go('/s/' + id); } catch (e) { S.error = e.message; S.busy = false; render(); }
+      S.busy = true; S.error = ''; render();
+      try {
+        if (name) await post('/api/ui/branch/activate', { session: id, name });
+        // unpausing alone does nothing for a live agent: continue unpauses it and puts it back to work on the task
+        if (S.session.simulated) await post('/api/ui/session/resume', { session: id });
+        else {
+          const out = await post('/api/ui/autorun/continue', { session: id });
+          if (!out.started && !out.queued) throw new Error(out.reason || 'no reason was given');
+        }
+        go('/s/' + id);
+      } catch (e) { S.error = 'The agent did not continue: ' + e.message; S.busy = false; render(); }
     };
     const outcome = rep.outcome ? h('div', { class: 'outcome tone-' + rep.outcome.tone, role: 'status' }, icon(rep.outcome.tone === 'ok' ? 'shield-check' : 'triangle-alert', 16),
       h('div', { class: 'outcome-text' }, h('strong', null, rep.outcome.text), rep.simulated ? h('span', null, 'Simulated: no website was contacted.') : null,
@@ -127,9 +136,9 @@ export async function recoveryScreen({ params, query }) {
     const head = h('div', { class: ['rec-head', 'banner', 'tone-' + tone] },
       h('span', { class: 'shield' }, icon(verifiedAll ? 'shield-check' : 'shield-alert', 22)),
       h('div', { class: 'grow' }, h('div', { class: 'rec-title' }, h('h1', null, rep.headline), rep.simulated ? pill('Simulated', 'warn') : null,
-        pill(rep.only_kept ? 'Restored · irreversible kept' : (rep.simulated && RESTORED.includes(rep.state) ? 'Simulated restore' : OUTCOME_PILL[rep.state] || rep.state), tone)), h('p', null, summary)),
+        pill(rep.nothing_reversed ? 'Nothing reversed' : rep.only_kept ? 'Restored · irreversible kept' : (rep.simulated && RESTORED.includes(rep.state) ? 'Simulated restore' : rep.page_checked && RESTORED.includes(rep.state) ? 'Put back, checked on the page' : OUTCOME_PILL[rep.state] || rep.state), tone)), h('p', null, summary)),
       button('Audit log', { icon: 'file-text', onClick: openAudit }),
-      ...(tone === 'ok' || accepted ? [
+      ...(tone === 'ok' || accepted || rep.nothing_reversed ? [
         branchName ? button('Continue on ' + branchName, { icon: 'git-branch', disabled: S.busy, onClick: () => resume(branchName) }) : null,
         button('Resume agent on main', { kind: 'primary', icon: 'play', disabled: S.busy, onClick: () => resume(null) })] : []));
     const rows = h('div', { class: 'evat' }, h('div', { class: 'evat-head' }, h('span', null, 'Field'), h('span', null, 'Expected · ' + rep.target), h('span', null, rep.simulated ? 'Actual · simulated' : 'Actual · read back after each restore'), h('span', null, 'Source'), h('span', null, 'Result')),
@@ -166,10 +175,11 @@ export async function recoveryScreen({ params, query }) {
           h('div', { class: 'ev-steps' }, rep.evidence.map(ev => h('div', { class: 'e' }, icon(RESTORED.includes(ev.state) ? 'check' : 'x', 12, RESTORED.includes(ev.state) ? 'var(--ok)' : 'var(--bad)'),
             h('span', null, ev.detail + (ev.text ? ' — ' + ev.text : ''))))),
           h('p', { class: 'muted small' }, rep.simulated ? 'Simulated: these checks come from the scenario script, not from a read of any app. In a real session each value is read back from the app’s API.'
+            : rep.page_checked ? 'On this site the page was reloaded and read from a picture of the screen. That is weaker than reading an app’s API, and only what was on screen was checked.'
             : 'A rollback is only labelled restored when every check was read back from the app. Checks that can’t be read are reported as unverified.')],
       rep.unverified_note ? h('div', { class: 'callout tone-warn note-end' }, icon('circle-help', 14), h('div', { class: 'callout-text' }, h('span', null, rep.unverified_note))) : null);
     const simNote = rep.simulated ? h('div', { class: 'pad' }, callout('warn', 'Simulated recovery', 'This scenario is scripted. Every value and check below comes from the script; no website, API or account was contacted.', 'film')) : null;
-    return [simNote, outcome ? h('div', { class: 'pad' }, outcome) : null, head, h('div', { class: 'rec-split report' }, bodyLeft, bodyRight)];
+    return [simNote, outcome ? h('div', { class: 'pad' }, outcome) : null, S.error && !rep.options.length ? h('p', { class: 'inline-error pad' }, S.error) : null, head, h('div', { class: 'rec-split report' }, bodyLeft, bodyRight)];
   }
 
   function choose(key) {

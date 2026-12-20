@@ -6,6 +6,7 @@ import { setTop } from '../shell.js';
 import { go, setQuery } from '../router.js';
 import { button, chip, emptyState } from '../components.js';
 import { historyColumn, pad, plural, checkbox, callout, statTile } from './common.js';
+import { reversal, NOTHING_TO_UNDO } from '../rewind.js';
 
 const BOX_W = 150, BOX_H = 44, GAP_X = 26, GAP_Y = 54;
 
@@ -15,7 +16,7 @@ export async function selectiveScreen({ params, query }) {
   const effects = data.effects;
   const number = new Map(effects.map((e, i) => [e.id, i + 1]));
   const byId = new Map(effects.map(e => [e.id, e]));
-  const nothingToUndo = eid => (byId.get(eid) || {}).reversibility === 'read-only';
+  const nothingToUndo = eid => ['read-only', 'not-run'].includes((byId.get(eid) || {}).reversibility);
   const S = { hint: '', selected: new Set((query.effects || '').split(',').filter(id2 => byId.has(id2) && !nothingToUndo(id2))), preview: null, approvals: new Set(), error: '', busy: false, token: 0 };
 
   setTop({ title: data.title, status: data.status, simulated: data.simulated, sessionId: id, branches: data.branches.length });
@@ -36,7 +37,7 @@ export async function selectiveScreen({ params, query }) {
   const right = h('aside', { class: 'sel-plan', 'aria-label': 'Selective rollback plan' });
 
   function toggle(eid) {
-    if (nothingToUndo(eid)) { S.hint = 'That step only looked at the page, so there is nothing to undo.'; renderLeft(); return; }
+    if (nothingToUndo(eid)) { S.hint = 'That step changed nothing, so there is nothing to undo.'; renderLeft(); return; }
     S.hint = '';
     S.selected.has(eid) ? S.selected.delete(eid) : S.selected.add(eid);
     setQuery({ effects: [...S.selected].join(',') });
@@ -47,7 +48,7 @@ export async function selectiveScreen({ params, query }) {
     const deps = closure(S.selected);
     const dependents = [...deps].filter(x => !S.selected.has(x)).length;
     const tags = {};
-    for (const e of effects) if (e.reversibility === 'read-only') tags[e.id] = { label: 'nothing to undo', tone: 'neutral', icon: 'eye', dim: true };
+    for (const e of effects) if (nothingToUndo(e.id)) tags[e.id] = { label: 'nothing to undo', tone: 'neutral', icon: 'eye', dim: true };
     for (const eid of deps) if (!S.selected.has(eid)) tags[eid] = { label: 'dependent', tone: 'warn', icon: 'link' };
     mount(left, historyColumn({ title: 'Select actions', effects, checked: S.selected, onToggle: toggle, tags,
       foot: [h('span', { class: 'faint' }, S.hint || `${S.selected.size} selected · ${plural(dependents, 'dependent')}`), button('Clear', { kind: 'ghost', size: 'sm', onClick: () => { S.selected.clear(); setQuery({ effects: '' }); renderLeft(); renderCentre(); loadPlan(); } })] }));
@@ -116,19 +117,20 @@ export async function selectiveScreen({ params, query }) {
   // ---- right: the plan ----------------------------------------------------------------------------------------------------
   const refreshPlan = () => {
     const p = S.preview;
-    const pending = p ? p.view.steps.filter(x => x.needs_approval && !S.approvals.has(x.id)).length : 0;
-    const confirmButton = button(S.busy ? 'Starting rollback…' : 'Confirm selective rollback', { kind: 'primary', icon: S.busy ? 'loader-circle' : 'history', disabled: S.busy || !p || p.plan.blocked || !p.view.steps.length || pending > 0, onClick: confirm });
+    const will = p ? reversal(p) : null;
+    const pending = will ? will.steps.filter(x => x.needs_approval && !S.approvals.has(x.id)).length : 0;
+    const confirmButton = button(S.busy ? 'Starting rollback…' : 'Confirm selective rollback', { kind: 'primary', icon: S.busy ? 'loader-circle' : 'history', disabled: S.busy || !p || p.plan.blocked || pending > 0, onClick: confirm });
     const body = !S.selected.size ? h('div', { class: 'sel-empty' }, emptyState('Choose the actions to undo. Dependents are added automatically.', 'list-checks'))
       : !p ? h('div', { class: 'sel-empty' }, S.error ? h('p', { class: 'inline-error pad' }, S.error) : emptyState('Planning…', 'loader-circle'))
         : (() => {
           const v = p.view;
-          const conditional = v.steps.filter(x => x.reversibility === 'conditional');
-          const unchanged = effects.length - v.steps.length - v.kept.length;
+          const conditional = will.steps.filter(x => x.reversibility === 'conditional');
+          const unchanged = effects.length - will.steps.length - v.kept.length;
           return h('div', { class: 'plan-body' },
             callout('info', 'Nothing has been executed yet.', 'Review the sequence below. The live site changes only after you confirm.', 'eye'),
             p.plan.blocked ? callout('bad', 'This plan is blocked', (p.plan.reasons || []).join(' '), 'triangle-alert') : null,
-            h('span', { class: 'eyebrow' }, 'Rollback sequence · newest first'),
-            h('ol', { class: 'seq-list tight' }, v.steps.map((x, i) => h('li', { class: 'seq' }, h('span', { class: 'seq-n' }, String(i + 1)),
+            will.count ? h('span', { class: 'eyebrow' }, 'Rollback sequence · newest first') : callout('warn', NOTHING_TO_UNDO + '.', 'Nothing will be changed.', 'info'),
+            h('ol', { class: 'seq-list tight' }, will.steps.map((x, i) => h('li', { class: 'seq' }, h('span', { class: 'seq-n' }, String(i + 1)),
               h('div', { class: 'seq-body' },
                 h('div', { class: 'seq-line' }, h('span', { class: 'mono faint' }, '#' + pad(x.seq)), h('strong', { title: x.detail }, x.title || x.detail), h('span', { class: 'grow' }),
                   S.selected.has(x.effect) ? chip('Selected', 'ok', 'shield-check') : chip(x.reversibility === 'conditional' ? 'Conditional' : 'Dependent', 'warn', 'triangle-alert')),
@@ -139,11 +141,11 @@ export async function selectiveScreen({ params, query }) {
             conditional.length ? h('div', { class: 'callout tone-warn' }, icon('triangle-alert', 15), h('div', { class: 'callout-text' }, h('strong', null, 'Conditional reversal'),
               h('span', null, conditional.map(x => '#' + pad(x.seq)).join(', ') + ' can only be reversed while the app still shows what the agent left. If it was changed since, Time Machine stops and reports a conflict instead of forcing it.'))) : null,
             h('span', { class: 'eyebrow' }, 'Result'),
-            h('div', { class: 'stats flat' }, statTile(v.steps.length, 'reversed', 'ok'), statTile(Math.max(unchanged, 0), 'unchanged'), statTile(conditional.length, 'conditional', conditional.length ? 'warn' : null)),
+            h('div', { class: 'stats flat' }, statTile(will.count, 'reversed', 'ok'), statTile(Math.max(unchanged, 0), 'unchanged'), statTile(conditional.length, 'conditional', conditional.length ? 'warn' : null)),
             S.error ? h('p', { class: 'inline-error' }, S.error) : null);
         })();
     mount(right, h('div', { class: 'plan-head' }, h('strong', null, 'Selective rollback plan'), chip('Dry run', 'info', 'eye')), body,
-      h('div', { class: 'plan-foot' }, button('Cancel', { kind: 'ghost', onClick: () => go('/s/' + id) }), confirmButton));
+      h('div', { class: 'plan-foot' }, button('Cancel', { kind: 'ghost', onClick: () => go('/s/' + id) }), will && !will.count ? null : confirmButton));
   };
 
   async function loadPlan() {

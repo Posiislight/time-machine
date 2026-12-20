@@ -414,7 +414,7 @@ class ForwardApiTests(Base):
         self.assertEqual([(s['seq'], s['source'], s['title']) for s in view['steps']], [(1, 'native', 'Set Shipping to Next-day')])
         self.assertEqual(view['runnable'], 1)
         self.assertEqual(view['targets'], [])   # C1 sits before every undone step: nothing to put back before it
-        self.assertEqual(self.ui.forward_preview(sid, None, [c])['view']['steps'][0]['how'], 'store:cart:shipping ← Next-day')
+        self.assertEqual(self.ui.forward_preview(sid, None, [c])['view']['steps'][0]['how'], 'Shipping ← Next-day')
         del cp
 
     def test_roll_forward_puts_the_step_back_and_marks_the_timeline(self):

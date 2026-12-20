@@ -54,7 +54,7 @@ class DemoTests(unittest.TestCase):
         self.assertEqual([undo.classify(e) for e in effects][:3], ['read-only', 'read-only', 'reversible'])
         self.assertEqual(undo.classify(effects[7]), 'conditional')
         self.assertEqual(effects[9]['status'], 'not_completed')
-        self.assertEqual(undo.classify(effects[11]), 'irreversible')
+        self.assertEqual(undo.classify(effects[11]), 'not-run')   # waiting for approval: it never ran
         self.assertEqual([f"C{c['ordinal']}@{c['position']}" for c in self.branches.checkpoints(sid)], ['C1@3', 'C2@5', 'C3@9'])
         names = {b['name']: b['status'] for b in self.branches.list(sid)}
         self.assertEqual((names['fix-paper-qty'], names['attempt-1']), ('draft', 'historical'))

@@ -48,6 +48,13 @@ function demoNav() {
       h('p', null, 'The scripted scenarios are not recordings of a real agent. No website, computer or account is touched, and every check is simulated.')));
 }
 
+/** Ready-made tasks on other websites: none of these needs the connected shop. */
+const WEB_EXAMPLES = [
+  ['Maritime pricing', 'Go to maritime.sh and find out how much it costs and how to get started.'],
+  ['Weekend weather', "Search Google for this weekend's weather in Lagos and tell me what it says."],
+  ['A to-do list', 'Open https://todomvc.com/examples/react/dist, add three todos (buy milk, book a dentist, water the plants), then tick the first one.'],
+];
+
 /** Ready-made tasks for the connected shop, worded like tasks the agent has already completed on it. */
 const EXAMPLES = [
   ['Change one price', shop => `Open ${shop} and change one price: Burr Grinder to 128.00, then save. Change nothing else.`],
@@ -58,7 +65,7 @@ const EXAMPLES = [
 ];
 
 function customTask(configured, shop) {
-  const input = h('input', { type: 'text', placeholder: shop ? 'Describe what the agent should do, e.g. “make the burr grinder 5 dollars cheaper”' : 'Describe what the agent should do', 'aria-label': 'Task for a live agent', disabled: !configured });
+  const input = h('input', { type: 'text', placeholder: shop ? 'Describe any task, e.g. “make the burr grinder 5 dollars cheaper” or “find this weekend’s weather in Lagos”' : 'Describe any task, on any website', 'aria-label': 'Task for a live agent', disabled: !configured });
   const error = h('span', { class: 'inline-error' });
   let starting = false;   // a double click must never create a second computer and session
   const start = button('Start live task', { kind: 'primary', icon: 'play', disabled: !configured, onClick: () => {
@@ -87,17 +94,19 @@ function customTask(configured, shop) {
     } };
     dialog = modal('Start a live task?', h('div', null,
       h('p', null, onShop ? 'The agent will work on the connected Shopify store. You can rewind product titles, prices and status afterwards. For another website, put its address in the task.'
-        : 'The agent will work on ' + (target || 'a Maritime computer') + '. Time Machine shows every step. Only changes in the connected Shopify store can be rewound.'),
+        : (target ? 'The agent will start on ' + target + '.' : 'No website is named, so the agent browses freely: it can open any website.')
+          + ' Time Machine shows every step. Only changes in the connected Shopify store can be rewound.'),
       h('p', null, 'It runs on a real Maritime computer and uses real credit. Steps that look risky stop and wait for your approval.')), [{ label: 'Cancel' }, confirm]);
   } });
   return h('section', { class: 'custom' },
     h('div', { class: 'custom-head' }, h('div', { class: 't' }, icon('zap', 15, 'var(--ok)'), 'Start a live agent task'), chip('Live · uses real credit', 'ok', 'radio')),
-    h('p', null, shop ? 'A real agent works on a Maritime computer. You can rewind what it changes in the connected Shopify store (product titles, prices and status). For another website, include its address: you see the history there, but cannot undo it.'
-      : 'A real agent works on a Maritime computer. No Shopify store is connected, so you may see the history but not be able to undo changes.'),
+    h('p', null, shop ? 'A real agent works on a Maritime computer, on any website. You can rewind what it changes in the connected Shopify store (product titles, prices and status). On other websites you see the history, but cannot undo it.'
+      : 'A real agent works on a Maritime computer, on any website. No Shopify store is connected, so you may see the history but not be able to undo changes.'),
     configured ? h('div', { class: 'custom-row' }, h('label', { class: 'prompt' }, icon('sparkles', 14), input), start)
       : h('div', { class: 'custom-row', style: 'border:1px solid var(--line);border-radius:8px' }, notConnected('Add a Maritime key in Settings')),
-    configured && shop ? h('div', { class: 'examples' }, h('span', null, 'Try one:'),
-      EXAMPLES.map(([label, text]) => button(label, { size: 'sm', onClick: () => { input.value = text(shop); error.textContent = ''; input.focus(); } }))) : null,
+    configured ? h('div', { class: 'examples' }, h('span', null, 'Try one:'),
+      [...(shop ? EXAMPLES.map(([label, text]) => [label, text(shop)]) : []), ...WEB_EXAMPLES]
+        .map(([label, text]) => button(label, { size: 'sm', onClick: () => { input.value = text; error.textContent = ''; input.focus(); } }))) : null,
     error,
     h('div', { class: 'notes' }, h('span', null, icon('shield-check', 12), 'Runs on Maritime, not on your computer'), h('span', null, icon('lock', 12), 'Risky-looking steps wait for your approval')));
 }

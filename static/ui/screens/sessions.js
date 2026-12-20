@@ -8,7 +8,7 @@ import { go } from '../router.js';
 
 const TABS = [{ key: 'all', label: 'All' }, { key: 'running', label: 'Running' }, { key: 'attention', label: 'Needs attention' }, { key: 'recovered', label: 'Recovered' }];
 const STATUSES = [['', 'Any status'], ['running', 'Running'], ['awaiting approval', 'Needs approval'], ['paused', 'Paused'], ['awaiting review', 'Awaiting review'], ['recovering', 'Recovering'],
-  ['finished', 'Finished'], ['incomplete', 'Incomplete'], ['stopped', 'Stopped'], ['interrupted', 'Interrupted'], ['simulated', 'Simulated'], ['idle', 'Idle']];
+  ['finished', 'Finished'], ['incomplete', 'Incomplete'], ['stopped', 'Stopped'], ['interrupted', 'Interrupted'], ['simulated', 'Simulated'], ['idle', 'Idle'], ['not started', 'Not started']];
 const COLUMNS = ['Session', 'Status', 'Website', 'Actions', 'Checkpoints', 'Recovery', 'Last activity', ''];
 
 export function ago(iso, now = Date.now()) {

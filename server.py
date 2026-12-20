@@ -223,6 +223,7 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/ui/live/refresh':lambda:ui.live_refresh(sid),
                         '/api/ui/autorun/start':lambda:ui.autorun_start(sid,b['task'],b.get('max_steps')),
                         '/api/ui/autorun/stop':lambda:ui.autorun_stop(sid),
+                        '/api/ui/autorun/continue':lambda:ui.autorun_continue(sid,b.get('instruction')),
                         '/api/ui/autorun/approve':lambda:ui.autorun_approve(sid,b['suggestion']),
                         '/api/ui/autorun/handback':lambda:ui.autorun_handback(sid),
                         '/api/ui/autorun/dismiss':lambda:ui.autorun_dismiss(sid,b['suggestion']),

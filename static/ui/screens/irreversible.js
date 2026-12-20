@@ -32,7 +32,7 @@ export async function irreversibleScreen({ params, query }) {
   const reload = async () => { const next = await get('/api/ui/action', { id, effect: eid }); S.comp = next.compensations[next.compensations.length - 1] || null; S.ack = next.irreversible.acknowledged; render(); };
   const run = fn => async () => { S.busy = true; S.error = ''; render(); try { await fn(); await reload(); } catch (e) { S.error = e.message; } S.busy = false; render(); };
 
-  const rows = diffRows(detail.before, detail.after, 'bad', detail.order);
+  const rows = diffRows(detail.before, detail.after, 'bad', detail.order, detail.labels);
   const paused = session.control.state === 'paused';
 
   const head = h('div', { class: 'irr-head' }, h('span', { class: 'irr-lock' }, icon('lock', 20, 'var(--bad)')),

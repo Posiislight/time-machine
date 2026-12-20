@@ -10,6 +10,7 @@ from datetime import datetime
 from urllib.parse import urlparse
 
 import agent_tools
+import continuation
 import demo
 import outcomes
 import probes
@@ -58,7 +59,7 @@ def _narrative(effect, order):
         did = action_phrase(effect) if str(effect.get('tool') or '').startswith('computer.') else None
         parts = [('The agent ' + did[0].lower() + did[1:] if did else 'The agent ran ' + str(effect.get('tool') or effect['kind'])) + (' on ' + host if host else '')
                  + (' at ' + when if when and when != 'queued' else '') + '.']
-    moves = [f'{k} went from {_show(before.get(k))} to {_show(after.get(k))}' for k in order
+    moves = [f'{_name(k)} went from {_show(before.get(k))} to {_show(after.get(k))}' for k in order
              if k in changed and str(before.get(k)) != str(after.get(k))][:3]
     if effect['status'] == 'not_completed':
         parts.append('It did not complete, so nothing changed.')
@@ -108,6 +109,18 @@ def _name(key):
         thing, field = key.rsplit('#', 1)
         return f"{thing.split('/', 2)[2]} {field.replace('_', ' ')}"
     return humanize(key) if key.startswith(('store:', 'shopify:')) else key
+
+
+_RAW_KEY = re.compile(r'\b(?:shopify|store):[\w/-]+(?::[\w/-]+)*')
+
+
+def _readable(text):
+    """Raw state keys inside a sentence (evidence strings) become their readable names."""
+    return _RAW_KEY.sub(lambda m: _name(m.group(0)), text) if isinstance(text, str) else text
+
+
+def _labels(keys):
+    return {k: _name(k) for k in keys if k}
 
 
 def state_changes(effect):
@@ -230,7 +243,7 @@ def _host(effects):
             if host:
                 return host
     for e in effects:
-        if e.get('server'):
+        if e.get('server') and e['server'] != 'maritime-computer':   # the stand-in for 'no particular website'
             return e['server']
     return ''
 
@@ -296,8 +309,9 @@ class UiApi:
     def _autorun_state(self, sid, events):
         """'running', 'awaiting approval' or how the last auto-run ended; None for sessions auto-run never drove."""
         started = max((e['seq'] for e in events if e['kind'] == 'session_autorun_started'), default=0)
-        if not started:
-            return None
+        if not started:   # nothing drove it yet: a computer session with no steps has not started, however recent it is
+            refused = any(e['kind'] == 'session_autorun_blocked' for e in events)
+            return 'not started' if refused or (self._computer(sid) and not self.rt['sessions'].effects(sid)) else None
         ended = [e for e in events if e['kind'] == 'session_autorun_ended' and e['seq'] > started]
         if ended:
             return AUTORUN_ENDED.get(_detail(ended[-1]).get('state'), 'finished')
@@ -325,19 +339,36 @@ class UiApi:
         finished = max((e['seq'] for e in events if e['kind'] == kind + '_run'), default=0)
         return bool(started) and started > finished
 
+    @staticmethod
+    def _blocked_reason(events):
+        """Why the last start was refused, unless a run started after it."""
+        for e in reversed(events):
+            if e['kind'] == 'session_autorun_started':
+                return None
+            if e['kind'] == 'session_autorun_blocked':
+                return _detail(e).get('reason')
+        return None
+
     def _summary(self, sid):
         state = self.rt['sessions'].state(sid)
         events, effects = state['events'], state['effects']
         runs = [e for e in events if e['kind'] == 'recovery_run']
         simulated = demo.is_demo(state['document'])
-        return {'id': sid, 'title': state['document']['title'], 'status': self._status(sid, events, simulated), 'simulated': simulated,
+        run = _detail(runs[-1]) if runs else {}
+        recovery = run.get('state', 'Not needed')
+        if recovery in RESTORED and run.get('steps') == [] and not run.get('remaining'):
+            recovery = 'Nothing reversed'
+        # a rewind copy shares its original's history: listing it again is clutter, unless an agent worked in it
+        copy = bool(state.get('parent')) and not any(e['session'] == sid and e['kind'] == 'session_autorun_started' for e in events)
+        return {'id': sid, 'copy': copy, 'title': state['document']['title'], 'status': self._status(sid, events, simulated), 'simulated': simulated,
                 'kind': 'simulated' if simulated else 'live' if any(e['kind'] == 'session_autorun_started' for e in events) else 'agent',
                 'website': _host(effects), 'actions': len(effects), 'checkpoints': len(state['checkpoints']),
-                'recovery': _detail(runs[-1]).get('state', 'Not needed') if runs else 'Not needed',
+                'recovery': recovery,
                 'last_activity': events[-1]['created'] if events else None, 'archived': False}
 
     def sessions(self, filter=None, query=''):
         rows = [self._summary(s['id']) for s in self.rt['sessions'].list()]
+        rows = [r for r in rows if not r.pop('copy')]
         live = [r for r in rows if not r['archived']]
         counts = {'all': len(live), 'running': len([r for r in live if r['status'] in ('running', 'awaiting approval', 'recovering')]),
                   'attention': len([r for r in live if self._attention(r)]),
@@ -384,7 +415,8 @@ class UiApi:
                 'dependencies': [list(p) for p in undo_rules.edges(state['effects'])],
                 'branches': self.rt['branches'].list(sid), 'chat': self.rt['chat'].list(sid), 'outcome': self._outcome(state),
                 'position': self._position(state, marks), 'rewinds': self._rewinds(state, marks),
-                'recovering': self._recovering(state['events']), 'forwarding': self._recovering(state['events'], 'forward')}
+                'recovering': self._recovering(state['events']), 'forwarding': self._recovering(state['events'], 'forward'),
+                'blocked_reason': self._blocked_reason(state['events'])}
 
     def action(self, sid, eid):
         state = self.rt['sessions'].state(sid)
@@ -404,6 +436,8 @@ class UiApi:
                 'description': effect['detail'], 'narrative': _narrative(effect, order), 'order': order,
                 'simulated': demo.is_demo(state['document']),
                 'before': effect.get('before'), 'after': effect.get('after'),
+                'labels': _labels(sorted(keys | {d.get('key') for v in state['verifications'] if v['effect'] == eid for d in v.get('detail') or []
+                                                 if isinstance(d, dict) and d.get('key')})),
                 'reversibility': kind, 'inverse': effect.get('inverse'), 'dependencies': deps,
                 'flag': (effect.get('response') or {}).get('flag'),
                 'evidence': [demo.honest(v) for v in state['verifications'] if v['effect'] == eid] if demo.is_demo(state['document'])
@@ -584,9 +618,10 @@ class UiApi:
         for s in plan.get('steps', []):
             e = by_id[s['effect']]
             how = (f"{s['call']['tool']}({', '.join(f'{k}={v}' for k, v in sorted((s['call'].get('args') or {}).items()))})"
-                   if s.get('call') else ' · '.join(f'{k} ← {_show(v)}' for k, v in (s.get('expected_changes') or {}).items() if v is not None))
+                   if s.get('call') else ' · '.join(f'{_name(k)} ← {_show(v)}' for k, v in (s.get('expected_changes') or {}).items() if v is not None))
             steps.append({**s, 'title': effect_title(e), 'seq': number[e['id']], 'tool': e.get('tool') or e['kind'], 'reversibility': undo_rules.classify(e),
                           'how': how if s.get('source') not in NOT_RUN else '', 'inverse': e.get('inverse'),
+                          'labels': _labels(sorted(s.get('expected_changes') or {})),
                           'runnable': s.get('source') not in NOT_RUN, 'depends_on': s.get('depends_on') or [],
                           'held_back_by': s.get('held_back_by')})
         runnable = [s for s in steps if s['runnable']]
@@ -619,7 +654,7 @@ class UiApi:
             at = everything[mark['position'] - 1] if mark['position'] else None
             target = {'ordinal': mark['ordinal'], 'label': mark['label'], 'position': mark['position'],
                       'after': ({'seq': number[at['id']], 'detail': at['detail'], 'time': (at.get('response') or {}).get('demo_time')} if at else None)}
-        view = {'steps': steps, 'kept': kept, 'unchanged': unchanged, 'expected': rows, 'expected_same': same, 'target': target,
+        view = {'reverses': len(runnable), 'steps': steps, 'kept': kept, 'unchanged': unchanged, 'expected': rows, 'expected_same': same, 'target': target,
                 'selected': [{'effect': e['id'], 'seq': number[e['id']]} for e in scoped],
                 'counts': {'scope': len(steps) + len(kept) + len(unchanged), 'reversed': len(runnable), 'unchanged': len(unchanged),
                            'conditional': len([s for s in runnable if s['reversibility'] == 'conditional']), 'irreversible': len(kept),
@@ -627,7 +662,7 @@ class UiApi:
                            'held_back': len([s for s in steps if s.get('source') == 'held_back']),
                            'approvals': len([s for s in runnable if s.get('needs_approval')])},
                 'host': _host(everything), 'paused': self.rt['control'].get(sid)['state'] == 'paused', 'demo': self._is_demo(sid)}
-        return {'plan': plan, 'view': view}
+        return {'plan': plan, 'view': view, 'reverses': len(runnable)}
 
     def progress(self, sid):
         events = self.rt['sessions'].state(sid)['events']
@@ -675,6 +710,7 @@ class UiApi:
                 'failed': len([r for r in rows if r['state'] not in ('running', 'queued', 'not run', 'held_back') and r['state'] not in RESTORED]),
                 'held_back': len([r for r in rows if r['state'] == 'held_back']),
                 'not_run': len([r for r in rows if r['state'] == 'not run']),
+                'page_checked': any(e.get('source') == 'screen' for e in all_effects),
                 'interrupted': interrupted, 'fields': fields, 'started': started, 'elapsed': _seconds(started, finished),
                 'target': f"C{mark['ordinal']}" if mark else None,
                 'finished': finished is not None}
@@ -717,7 +753,8 @@ class UiApi:
         by_id = {e['id']: e for e in everything}
         steps = [{**s, 'seq': number[s['effect']], 'title': effect_title(by_id[s['effect']]),
                   'tool': by_id[s['effect']].get('tool') or by_id[s['effect']]['kind'], 'reversibility': undo_rules.classify(by_id[s['effect']]),
-                  'how': ' · '.join(f'{k} ← {_show(v)}' for k, v in (s.get('expected') or {}).items() if v is not None)} for s in plan['steps']]
+                  'how': ' · '.join(f'{_name(k)} ← {_show(v)}' for k, v in (s.get('expected') or {}).items() if v is not None),
+                  'labels': _labels(sorted(s.get('expected') or {}))} for s in plan['steps']]
         marks = self.rt['branches'].checkpoints(sid)
         undone = [i for i, e in enumerate(everything) if e['status'] == 'undone']
         targets = [{'id': m['id'], 'ordinal': m['ordinal'], 'label': m['label'], 'position': m['position'],
@@ -909,11 +946,17 @@ class UiApi:
         only_kept = (not ok and not failed and not run.get('remaining') and not tally['mismatch'] and not tally['unverified'] and bool(done)
                      and run['state'] == 'Partially restored')
         control = self.rt['control'].get(sid)
+        page_checked = any((by_id.get(d['effect']) or {}).get('source') == 'screen' for _, d in done)
+        checked = 'put back, checked on the page' if page_checked else 'verified'   # a model read the page: never 'verified'
         verb = 'Simulated restore of' if simulated else 'Restored to'
-        return {'state': run['state'], 'tone': 'ok' if ok or only_kept else 'bad' if run['state'] == 'Failed' else 'warn', 'simulated': simulated,
+        # without a checkpoint there is no state to be restored 'to': say what happened instead
+        done_what = f'{verb} {target}' if mark or simulated else 'Changes reversed'
+        nothing = not done and not held and not run.get('remaining')
+        return {'state': run['state'], 'nothing_reversed': nothing, 'tone': 'warn' if nothing else 'ok' if ok or only_kept else 'bad' if run['state'] == 'Failed' else 'warn', 'simulated': simulated,
                 'only_kept': only_kept,
-                'headline': (f'{verb} {target} — ' + ('simulated checks match' if simulated else 'verified')) if ok and not tally['mismatch'] and not tally['unverified']
-                else (f'{verb} {target} — verified' if not kept else f'{verb} {target}, except {len(kept)} irreversible action' + (' that stays' if len(kept) == 1 else 's that stay')) if only_kept
+                'page_checked': page_checked,
+                'headline': 'Nothing was reversed' if nothing else (f'{done_what} — ' + ('simulated checks match' if simulated else checked)) if ok and not tally['mismatch'] and not tally['unverified']
+                else (f'{done_what} — {checked}' if not kept else f'{done_what}, except {len(kept)} irreversible action' + (' that stays' if len(kept) == 1 else 's that stay')) if only_kept
                 else f'Partially restored — needs attention' if run['state'] == 'Partially restored'
                 else 'Recovery failed' if run['state'] == 'Failed' else 'Recovery needs review',
                 'target': target, 'counts': tally, 'checks': len(rows), 'operations': {'done': succeeded, 'total': len(done) + len(run.get('remaining', []))},
@@ -935,7 +978,7 @@ class UiApi:
             text = probes.evidence(checks[-1]['source'], checks[-1]['detail'] or []) if checks and checks[-1]['detail'] else 'Reversed'
         if simulated:
             text = demo.honest_text(text)
-        return {'detail': effect_title(eff) if eff else d['effect'], 'state': d['state'], 'text': text}
+        return {'detail': effect_title(eff) if eff else d['effect'], 'state': d['state'], 'text': _readable(text)}
 
     def accept_discrepancy(self, sid, note):
         if not isinstance(note, str) or len(note.strip()) < 3 or len(note) > 1000:
@@ -975,20 +1018,97 @@ class UiApi:
         return {'connected': True, 'image': shot['image'], 'mime': shot['mime']}
 
     def chat(self, sid, text):
-        """Stores the instruction and queues it for the agent. A suggestion is only ever returned, never executed."""
+        """Stores the instruction and puts the agent to work on it: it joins a running agent, or starts one that is given the
+        original task too. Every step still passes the agent's own safety stops. Without a computer it waits for the connected agent."""
         mid = self.rt['chat'].add(sid, 'user', text)
-        self.rt['continuation'].queue(sid, 'The person sent you an instruction: ' + text.strip())
-        suggestion, computer = None, self._computer(sid)
-        if computer and os.environ.get('OPENROUTER_API_KEY', '').strip():
-            try:
-                suggestion = self.live.suggest(computer, text)
-            except (ValueError, OSError):
-                suggestion = None
-        return {'id': mid, 'suggestion': suggestion}
+        out = self._continue_agent(sid, text.strip())
+        if not out['started'] and not out['queued']:
+            self.rt['continuation'].queue(sid, 'The person sent you an instruction: ' + text.strip())
+            if self._computer(sid):
+                self.rt['chat'].add(sid, 'system', ('The agent did not start: ' + out['reason'])[:3900])
+        return {'id': mid, 'suggestion': None, **out}
 
     # -- auto-run: the agent works through a live task on its own ------------------------------
     def autorun_start(self, sid, task, max_steps=None):
-        return self.auto.start(sid, task, max_steps)   # records session_autorun_started with the task and its target
+        if isinstance(task, str) and task.strip() and not self.auto.status(sid).get('running'):
+            self.rt['sessions'].record(sid, 'session_task', {'task': task.strip()[:4000]})   # kept whole, for a later chat or resume
+        try:
+            return self.auto.start(sid, task, max_steps)   # records session_autorun_started with the task and its target
+        except ValueError as error:
+            self._refused(sid, str(error))
+            raise
+
+    def autorun_continue(self, sid, instruction=None):
+        """'Resume agent on main': carry on with the task from where the computer is now."""
+        if instruction is not None and str(instruction).strip():
+            self.rt['chat'].add(sid, 'user', str(instruction).strip())
+            instruction = str(instruction).strip()
+        else:
+            instruction = None
+        out = self._continue_agent(sid, instruction)
+        if not out['started'] and not out['queued']:
+            self.rt['chat'].add(sid, 'system', ('The agent did not start: ' + out['reason'])[:3900])
+        return out
+
+    def _refused(self, sid, reason):
+        """Keep why a start was refused, so it is still there when the session is reopened."""
+        try:
+            if not self.auto.status(sid).get('running'):
+                self.rt['sessions'].record(sid, 'session_autorun_blocked', {'reason': reason[:500]})
+        except Exception:
+            log.exception('Could not record why the agent did not start')
+
+    def _continue_agent(self, sid, instruction):
+        def said(started=False, queued=False, reason=None):
+            return {'started': started, 'queued': queued, 'reason': reason}
+        state = self.rt['sessions'].state(sid)
+        if demo.is_demo(state['document']):
+            return said(reason='This is a simulated session: there is no agent.')
+        if not self._computer(sid):
+            return said(reason='This session has no computer; your message waits for the connected agent.')
+        if instruction:
+            with self.auto._lock:
+                run = self.auto._runs.get(sid)
+                if run and run['running']:   # the next step's prompt carries it
+                    run['task'] += '\n\nLater instruction from the person (it overrides the task where they differ): ' + instruction
+                    return said(queued=True)
+        elif self.auto.status(sid).get('running'):
+            return said(queued=True)
+        if not os.environ.get('OPENROUTER_API_KEY', '').strip():
+            return said(reason='Add your OpenRouter key in Settings first')
+        if self._recovering(state['events']) or self._recovering(state['events'], 'forward'):
+            return said(reason='A rewind is still running; send it again when it has finished.')
+        task = self._task_so_far(sid, state)
+        if not task:
+            return said(reason='There is no task to continue. Tell the agent what to do.')
+        try:
+            if self.rt['control'].get(sid)['state'] != 'running':
+                self.resume(sid)
+            self.auto.start(sid, task)
+        except ValueError as error:
+            self._refused(sid, str(error))
+            return said(reason=str(error))
+        return said(started=True)
+
+    def _task_so_far(self, sid, state):
+        """The original task, the person's later messages and, after a rewind, what was reversed."""
+        events = state['events']
+        first = next((e for e in reversed(events) if e['kind'] == 'session_task'), None) \
+            or next((e for e in events if e['kind'] == 'session_autorun_started'), None)
+        task = _detail(first).get('task', '') if first else ''
+        later = [m['text'] for m in self.rt['chat'].list(sid) if m['role'] == 'user' and (not first or m['created'] >= first['created'])][-6:]
+        if not task:
+            return '\n'.join(later)
+        parts = [task]
+        if later:
+            parts.append('Later instructions from the person, newest last (they override the task where they differ):\n'
+                         + '\n'.join('- ' + x for x in later))
+        rewound = next((e for e in reversed(events) if e['kind'] == 'continuation'), None)
+        if rewound and (not first or rewound['seq'] > first['seq']):
+            # addresses in the summary must not be mistaken for the task's own site
+            parts.append(re.sub(r'https?://\S+', 'the site', continuation.text(_detail(rewound))))
+            parts.append('Carry on with the task from what is on screen now.')
+        return '\n\n'.join(parts)
 
     def autorun_approve(self, sid, suggestion):
         return self.auto.approve(sid, suggestion)
@@ -1081,7 +1201,7 @@ class UiApi:
             total = sum(len(v.get('detail') or []) for i in ids for v in checks.get(i, [])[-1:])
             matched = sum(len([d for d in (v.get('detail') or []) if d.get('ok')]) for i in ids for v in checks.get(i, [])[-1:])
             side['final'] = final
-            side['diff'] = [{'field': k, 'before': base.get(k), 'after': v} for k, v in final.items() if str(base.get(k)) != str(v)]
+            side['diff'] = [{'field': _name(k), 'key': k, 'before': base.get(k), 'after': v} for k, v in final.items() if str(base.get(k)) != str(v)]
             side['duration'] = round(sum(((by_id[i].get('response') or {}).get('seconds') or 0) for i in ids), 1)
             side['verification'] = {'matched': matched, 'total': total}
             side['irreversible_effects'] = [{'id': i, 'seq': number[i], 'description': by_id[i]['detail']} for i in ids

@@ -6,6 +6,7 @@ import { setTop } from '../shell.js';
 import { go, setQuery } from '../router.js';
 import { chip, reversibility, checkpointTag, button, iconButton, segmented, kbd, emptyState, notConnected, timeline, nowIndex, diffRows, rewindText } from '../components.js';
 import { inspector } from './inspector.js';
+import { rewindOffer } from '../rewind.js';
 import { panelLayout } from '../splitter.js';
 
 const pad = n => String(n).padStart(2, '0');
@@ -92,7 +93,7 @@ export async function workspaceScreen({ params, query }) {
   const typeSelect = h('select', { class: 'type-select', 'aria-label': 'Filter by type', on: { change: e => { S.type = e.target.value; renderRows(); } } });
   const list = h('div', { class: 'hist-list', role: 'list' });
   const countLabel = h('span', null);
-  const undoable = ids => ids.filter(x => { const e = effects().find(f => f.id === x); return e && e.reversibility !== 'read-only'; });
+  const undoable = ids => ids.filter(x => { const e = effects().find(f => f.id === x); return e && !['read-only', 'not-run'].includes(e.reversibility); });
   const selectiveButton = button('Selective rollback…', { size: 'sm', onClick: () => {
     const picked = S.checked.size ? [...S.checked] : (S.selected ? [S.selected] : []);
     const ids = undoable(picked);
@@ -127,7 +128,7 @@ export async function workspaceScreen({ params, query }) {
       h('span', { class: 'act-line' }, h('span', { class: 'act-title', title: e.description }, e.title || e.description),
         h('span', { class: 'act-hover' },
           iconButton('scan-search', { box: 22, size: 13, outline: true, title: 'Inspect', onClick: ev => { ev.stopPropagation(); layout.expand('insp'); select(e.id); } }),
-          e.reversibility === 'read-only' ? null : iconButton('undo-2', { box: 22, size: 13, outline: true, title: 'Preview rollback', onClick: ev => { ev.stopPropagation(); go(path('/rollback', { effects: e.id })); } })),
+          ['read-only', 'not-run'].includes(e.reversibility) ? null : iconButton('undo-2', { box: 22, size: 13, outline: true, title: 'Preview rollback', onClick: ev => { ev.stopPropagation(); go(path('/rollback', { effects: e.id })); } })),
         h('span', { class: 'act-time' }, queued(e) ? 'queued' : e.time)),
       h('span', { class: 'act-meta' }, h('span', null, '#' + pad(i + 1)), h('span', { class: 'tool' }, e.tool), reversibility(e.reversibility), e.status === 'undone' ? chip('rolled back', 'warn', 'undo-2') : null, e.checkpoint ? checkpointTag(e.checkpoint) : null)));
     return el;
@@ -175,6 +176,7 @@ export async function workspaceScreen({ params, query }) {
   const stage = h('div', { class: 'ws-stage' });
   const askSlot = h('div', { class: 'outcome-slot' });
   const bannerSlot = h('div', { class: 'outcome-slot' });
+  const rewindSlot = h('div', { class: 'outcome-slot' });
   const stageBody = h('div', { class: 'stage-body' });
   const chatSlot = h('div', { class: 'chat' });
   const tlSlot = h('div', { class: 'tl-wrap' });
@@ -215,7 +217,8 @@ export async function workspaceScreen({ params, query }) {
     else if (S.auto.state === 'interrupted') text = [icon('circle-alert', 14, 'var(--bad)'), h('span', null, 'Agent interrupted: the server restarted during the run. Nothing is running now.')];
     else if (['completed', 'finished'].includes(S.auto.state) || (S.auto.done && !S.auto.state)) text = [icon('circle-check', 14, 'var(--ok)'), h('span', null, 'Agent finished' + (S.auto.reason ? ': ' + S.auto.reason : ''))];
     else if (S.auto.reason && effects().length) text = [icon('circle-alert', 14, 'var(--warn)'), h('span', null, 'Agent ended: ' + S.auto.reason)];
-    const ended = ['finished', 'incomplete', 'stopped', 'failed', 'interrupted'].includes(S.data.status);   // the server's status; the session control flag can still read 'running'
+    if (S.data.status === 'not started') text = [icon('circle-minus', 14, 'var(--warn)'), h('span', null, 'Not started' + (S.data.blocked_reason ? ': ' + S.data.blocked_reason : ''))];
+    const ended = ['finished', 'incomplete', 'stopped', 'failed', 'interrupted', 'not started'].includes(S.data.status);   // the server's status; the session control flag can still read 'running'
     const noControl = sim ? 'Simulated session: there is no agent to pause or stop' : ended ? 'The agent run has ended: there is nothing to pause or stop' : null;
     const full = text ? text.map(n => n && n.textContent || '').join(' ').trim() : '';
     mount(stateSlot, h('div', { class: 'agent-state', title: full || null }, text),
@@ -244,7 +247,7 @@ export async function workspaceScreen({ params, query }) {
     const index = S.selected ? indexOf(S.selected) : -1;
     if (index < 0 || !S.detail) return h('div', { class: 'viewport dark', style: 'flex:1' }, emptyState('Select an action in the execution history to see its state before and after.'));
     const d = S.detail, e = effects()[index];
-    const rows = diffRows(d.before, d.after, 'info', d.order);
+    const rows = diffRows(d.before, d.after, 'info', d.order, d.labels);
     const resource = (d.raw.resources || [])[0] || '';
     let host = '', rest = '';
     try { const u = new URL(resource); host = u.host; rest = u.pathname; } catch (_) { host = 'recorded state'; }
@@ -340,7 +343,7 @@ export async function workspaceScreen({ params, query }) {
   }
 
   // chat
-  const input = h('input', { type: 'text', placeholder: 'Tell the agent what to do next — e.g. “keep paper at 10 boxes, then check out”', 'aria-label': 'Instruction for the agent',
+  const input = h('input', { type: 'text', placeholder: 'Tell the agent what to do next, then press Enter', 'aria-label': 'Instruction for the agent',
     on: { keydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } } } });
   const sendButton = h('button', { type: 'button', class: 'send', title: 'Send (Enter)', 'aria-label': 'Send instruction', on: { click: () => send() } }, icon('arrow-up', 14));
   if (S.data.simulated) {
@@ -355,9 +358,12 @@ export async function workspaceScreen({ params, query }) {
     try {
       const out = await post('/api/ui/chat', { session: id, text });
       input.value = '';
+      S.chatError = null;
       S.suggestion = out.suggestion && out.suggestion.action ? out.suggestion : null;
       S.help = out.suggestion && out.suggestion.status === 'blocked' && !out.suggestion.action ? out.suggestion.explanation || 'The agent needs you to do this step.' : null;
+      if (out.started === false && out.queued === false) S.chatError = 'The agent did not start: ' + (out.reason || 'no reason was given');
       await refresh(true);
+      renderChat();
     } catch (e) { S.chatError = e.message; renderChat(); }
     S.chatBusy = false; sendButton.disabled = false;
   }
@@ -433,8 +439,25 @@ export async function workspaceScreen({ params, query }) {
   const computerButton = () => button('Open Maritime computer', { size: 'sm', icon: 'link', onClick: openComputer });
 
   const dismissed = run => { try { return localStorage.getItem('tm-outcome-' + id) === run; } catch (_) { return false; } };
+  /** The task has ended: one button that rewinds everything it changed, or a plain statement that there is nothing to rewind. */
+  function renderRewind() {
+    const offer = rewindOffer(S.data);
+    if (S.data.status === 'not started') {
+      mount(rewindSlot, h('div', { class: 'outcome tone-warn', role: 'status' }, icon('circle-minus', 16),
+        h('div', { class: 'outcome-text' }, h('strong', null, 'This task has not started'), h('span', null, S.data.blocked_reason || 'Nothing has run on the computer.'))));
+    } else if (!offer) clear(rewindSlot);
+    else if (!offer.ids.length) mount(rewindSlot, h('div', { class: 'rewind-cta none', role: 'status' }, icon('info', 15), h('span', null, offer.text)));
+    else {
+      mount(rewindSlot, h('div', { class: 'rewind-cta', role: 'status' },
+        h('div', { class: 'outcome-text' }, h('strong', null, 'This task has ended'),
+          h('span', null, `${offer.ids.length} ${offer.ids.length === 1 ? 'change' : 'changes'} can be rewound. You see the plan first; nothing runs until you confirm.`)),
+        button('Rewind', { kind: 'primary', icon: 'history', onClick: () => go(path('/rollback', { effects: offer.ids.join(','), rewind: '1' })) })));
+    }
+  }
+
   function renderBanner() {
     renderAsks();
+    renderRewind();
     if (S.data.recovering) {
       mount(bannerSlot, h('div', { class: 'rolling', role: 'status', 'aria-live': 'polite' }, h('span', { class: 'spin' }, icon('loader-circle', 16, 'var(--info)')),
         h('div', { class: 'outcome-text' }, h('strong', null, 'Rolling back…'), h('span', null, 'Steps are being reversed and checked. The history and timeline update as each one finishes.')),
@@ -544,7 +567,7 @@ export async function workspaceScreen({ params, query }) {
 
   renderTypes(); renderRows(); renderToolbar(); renderStage(); renderChat(); renderTimeline(); renderBanner();
   const screen = h('div', { class: 'ws' }, history, layout.handles.hist,
-    h('div', { class: 'ws-main' }, toolbar, h('div', { class: 'ws-stage' }, askSlot, bannerSlot, stageBody, layout.handles.chat, chatSlot), layout.handles.tl, tlSlot),
+    h('div', { class: 'ws-main' }, toolbar, h('div', { class: 'ws-stage' }, askSlot, rewindSlot, bannerSlot, stageBody, layout.handles.chat, chatSlot), layout.handles.tl, tlSlot),
     layout.handles.insp, inspectorSlot);
   layout.apply(); renderFocus();
   requestAnimationFrame(() => { layout.apply(); const box = chatSlot.querySelector('.chat-log'); if (box) box.scrollTop = box.scrollHeight; });   // once on the page, sizes can be measured

@@ -1,7 +1,7 @@
 // Screen 02: action inspector (right panel of the workspace).
 import { h } from '../dom.js';
 import { icon } from '../icons.js';
-import { chip, pill, reversibility, tabs, stateTable, diffRows, section, emptyState, iconButton } from '../components.js';
+import { chip, pill, reversibility, tabs, stateTable, diffRows, section, emptyState, iconButton, readableKey } from '../components.js';
 
 const INVERSE = {
   restore: 'Restore the recorded before-state through the service that owns it',
@@ -28,9 +28,10 @@ export function rollForwardOffer(effects, index) {
 }
 
 /** Evidence rows from a verification record: [{key, expected, actual, ok}] or a plain object. */
-function checks(record) {
+function checks(record, labels) {
   const detail = record.detail;
-  if (Array.isArray(detail)) return detail.map(d => ({ label: d.key, text: d.ok === false ? `${d.key} expected ${d.expected}, got ${d.actual}` : `${d.key} ${d.actual}`, ok: d.ok !== false }));
+  const name = k => (labels && labels[k]) || readableKey(k);
+  if (Array.isArray(detail)) return detail.map(d => ({ label: d.key, text: d.ok === false ? `${name(d.key)} expected ${d.expected}, got ${d.actual}` : `${name(d.key)} ${d.actual}`, ok: d.ok !== false }));
   if (detail && typeof detail === 'object') return Object.entries(detail).map(([k, v]) => ({ label: k, text: `${k} ${typeof v === 'object' ? JSON.stringify(v) : v}`, ok: record.result === 'match' }));
   return [];
 }
@@ -61,8 +62,8 @@ export function inspector(ctx) {
     h('div', { class: 'insp-tabs' }, tabs([{ key: 'overview', label: 'Overview' }, { key: 'evidence', label: 'Evidence' }, { key: 'raw', label: 'Raw event' }], tab, setTab)));
 
   const overview = () => {
-    const rows = diffRows(detail.before, detail.after, effect.flagged ? 'warn' : 'info', detail.order);
-    const evidenceChecks = detail.evidence.flatMap(checks);
+    const rows = diffRows(detail.before, detail.after, effect.flagged ? 'warn' : 'info', detail.order, detail.labels);
+    const evidenceChecks = detail.evidence.flatMap(v => checks(v, detail.labels));
     const others = effects.map((e, i) => ({ e, n: pad(i + 1) })).filter(x => x.e.id !== effect.id && !detail.dependencies.some(d => d.effect === x.e.id));
     return [
       section('What happened', null, h('p', null, detail.narrative || detail.what)),
@@ -72,7 +73,7 @@ export function inspector(ctx) {
         rows.length ? stateTable(rows) : h('p', { class: 'muted' }, 'No state was recorded for this action.')),
       section('Reversibility · inverse operation', verified ? h('span', { class: 'ok-note', title: 'A later read of the app matched the expected values' }, icon('shield-check', 12), 'checked by reading the app')
         : sim ? h('span', { class: 'faint' }, icon('film', 12), ' simulated — not checked against a real app') : null,
-        h('div', { class: 'inset' }, h('span', { class: 'm' }, detail.inverse ? `${detail.inverse}${detail.before && Object.keys(detail.before).length ? '  ' + Object.entries(detail.before).map(([k, v]) => `${k} ← ${v}`).join(' · ') : ''}` : 'No inverse operation'),
+        h('div', { class: 'inset' }, h('span', { class: 'm' }, detail.inverse ? `${detail.inverse}${detail.before && Object.keys(detail.before).length ? '  ' + Object.entries(detail.before).map(([k, v]) => `${(detail.labels && detail.labels[k]) || readableKey(k)} ← ${v}`).join(' · ') : ''}` : 'No inverse operation'),
           h('span', { class: 's' }, INVERSE[detail.inverse] || (detail.reversibility === 'irreversible' ? 'This action cannot be taken back; a compensating action can be proposed.' : 'No recorded way to undo this action.')))),
       section('Dependencies', null, h('div', null,
         detail.dependencies.map(d => {
@@ -96,7 +97,7 @@ export function inspector(ctx) {
     ...detail.evidence.map(v => h('div', { class: 'section' },
     h('div', { class: 'section-head' }, h('span', { class: 'eyebrow' }, simulatedCheck(v) ? `${v.source || 'script'} · simulated, not contacted` : `${v.source} · ${v.tier === 'service' ? 'read from the API' : v.tier === 'page' ? 'read from the page' : v.tier}`),
       simulatedCheck(v) ? chip(v.result === 'match' ? 'Simulated match' : 'Simulated ' + v.result, 'warn', 'film') : chip(v.result === 'match' ? 'Match' : v.result, v.result === 'match' ? 'ok' : 'warn', v.result === 'match' ? 'shield-check' : 'triangle-alert')),
-    h('div', { class: 'evidence' }, checks(v).map(c => h('div', { class: 'e' }, icon(c.ok ? 'check' : 'x', 12, c.ok ? 'var(--ok)' : 'var(--bad)'), h('span', null, c.text)))),
+    h('div', { class: 'evidence' }, checks(v, detail.labels).map(c => h('div', { class: 'e' }, icon(c.ok ? 'check' : 'x', 12, c.ok ? 'var(--ok)' : 'var(--bad)'), h('span', null, c.text)))),
     h('span', { class: 'faint mono', style: 'font-size:11px' }, v.created || '')))] : [emptyState('No verification evidence recorded for this action.')]);
 
   const raw = () => [h('div', { class: 'section' }, h('pre', { class: 'raw' }, JSON.stringify(detail.raw, null, 2)))];
@@ -106,13 +107,14 @@ export function inspector(ctx) {
     ? `“Undo only #${number}” is unavailable: ${dependentSeqs.join(' and ')} depend${dependents.length === 1 ? 's' : ''} on this action and would be left inconsistent.` : null;
   const act = (glyph, label, onClick, opts = {}) => h('button', { type: 'button', class: ['act-btn', opts.primary && 'primary'], disabled: !!opts.disabled, on: { click: onClick }, title: opts.title || null },
     glyph === 'diamond' ? h('span', { class: 'ckpt-diamond', style: 'width:9px;height:9px' }) : icon(glyph, opts.primary ? 14 : 13, opts.disabled ? 'var(--tx-3)' : null), h('span', null, label));
-  const readOnly = detail.reversibility === 'read-only';
+  const notRun = detail.reversibility === 'not-run';
+  const readOnly = notRun || detail.reversibility === 'read-only';
   const undone = effect.status === 'undone';
   const ahead = nav.forward ? rollForwardOffer(effects, index) : null;
   const foot = h('div', { class: 'insp-foot' },
     ahead ? act('redo-2', ahead.label, () => nav.forward(ahead.ids), { primary: true }) : null,
     undone && nav.forward ? null
-    : readOnly ? h('div', { class: 'why nothing-to-undo' }, icon('eye', 13), h('span', null, 'This step changed nothing itself, so there is nothing to undo.'))
+    : readOnly ? h('div', { class: 'why nothing-to-undo' }, icon('eye', 13), h('span', null, notRun ? 'This step never ran, so there is nothing to undo.' : 'This step changed nothing itself, so there is nothing to undo.'))
       : detail.reversibility === 'irreversible'
         ? act('lock', 'Compensation options for #' + number, nav.irreversible, { primary: !ahead })
         : act('eye', `Preview rollback of #${number}${dependents.length ? ` and ${dependents.length} dependent${dependents.length === 1 ? '' : 's'}` : ''}`, nav.rollback, { primary: !ahead }),

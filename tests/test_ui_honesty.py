@@ -109,6 +109,17 @@ class RealRewindRecordTests(Base):
         self.assertEqual(rewinds[0]['checkpoint_id'], self.cp)
         self.assertEqual(len(rewinds[0]['steps']), 2)
 
+    def test_a_selective_rewind_does_not_say_restored_to_the_actions(self):
+        s = self.sessions
+        sid = s.create('Live', {})
+        eid = s.effect(sid, 'a', 'change', 'completed', 'x', probe={'source': 'store'}, before={'store:cart:address': 'HQ'}, inverse='restore')
+        s.record(sid, 'recovery_started', {'total': 1})
+        s.record(sid, 'recovery_step', {'step': f'{eid}:0', 'effect': eid, 'state': 'Confirmed restored', 'seconds': 1})
+        s.record(sid, 'recovery_run', {'state': 'Confirmed restored', 'steps': [[f'{eid}:0', 'Confirmed restored']], 'remaining': [], 'held_back': []})
+        self.ui._jobs.clear()
+        report = self.ui.recovery_result(sid)['report']
+        self.assertNotIn('Restored to the', report['headline'])
+
     def test_a_report_opened_later_names_the_checkpoint_and_the_kept_email(self):
         report = self.ui.recovery_result(self.sid)['report']
         self.assertTrue(report['only_kept'])

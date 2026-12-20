@@ -93,7 +93,7 @@ class UiApiTests(unittest.TestCase):
         self.sessions.record(sid, 'recovery_started', {'total': 1})
         self.sessions.record(sid, 'recovery_run', {'state': 'Confirmed restored', 'steps': [], 'remaining': []})
         self.assertEqual(self.row(sid)['status'], 'running')
-        self.assertEqual(self.row(sid)['recovery'], 'Confirmed restored')
+        self.assertEqual(self.row(sid)['recovery'], 'Nothing reversed')   # no step ran: never shown as restored
 
     def test_counts_filter_and_websites(self):
         a = self.make('Shop one', 'https://shop.example/cart')
@@ -140,16 +140,15 @@ class UiApiTests(unittest.TestCase):
         out = self.ui.live_frame(sid)
         self.assertEqual(out, {'connected': True, 'image': 'AAAA', 'mime': 'image/jpeg'})
 
-    def test_chat_queues_and_never_executes_the_suggestion(self):
+    def test_chat_starts_the_agent_under_its_own_safety_stops(self):
         sid = self.make('C', resources=COMPUTER)
+        self.live.suggest = lambda cid, task: {'status': 'done', 'explanation': 'Done.', 'action': None}
         with unittest.mock.patch.dict('os.environ', {'OPENROUTER_API_KEY': 'k'}):
             out = self.ui.chat(sid, 'Change the quantity to 10')
+            self.ui.auto.wait(sid)
         self.assertTrue(out['id'])
-        self.assertEqual(out['suggestion']['action']['action'], 'left_click')
-        self.assertIn('Change the quantity to 10', self.rt['continuation'].take(sid))
-        self.assertEqual([m['text'] for m in self.rt['chat'].list(sid)], ['Change the quantity to 10'])
-        self.assertEqual(self.sessions.effects(sid), [])   # nothing was recorded or run for the suggestion
-        self.assertEqual(self.live.captured, [])
+        self.assertEqual((out['started'], out['suggestion']), (True, None))
+        self.assertEqual([m['text'] for m in self.rt['chat'].list(sid)][0], 'Change the quantity to 10')
 
     def test_chat_has_no_suggestion_without_computer_or_key(self):
         sid = self.make('C')

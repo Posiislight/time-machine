@@ -21,10 +21,11 @@ import time
 import urllib.parse
 
 import classifier
+import page_vision
 import probes
 from actions import args_hash, redact
 from gate import Gate
-from live import Live, MaritimeError
+from live import Live, MaritimeError, cap_scroll
 from recorder import Recorder
 
 SAFE_ACTIONS = ('left_click', 'triple_click', 'type', 'key', 'scroll', 'open_url', 'ui_tree')
@@ -115,11 +116,134 @@ def risk_category(text):
     return 'unknown'
 
 
+# Judging the real action. A click is judged by the label of what it clicks, Enter by the field or button it submits; the
+# model's prose counts when it says the step itself commits something, or when there is no telling label.
+GENERIC_LABEL = re.compile(r'^(?:|ok(?:ay)?|yes|confirm|continue|proceed|next|done|accept|i agree|agree|finish|complete|review|apply|go|'
+                           r'button|icon|arrow)$', re.I)
+# Button names that commit something but are not in RISKY_EXPLANATION's words: only when the label starts with them.
+COMMAND_LABEL = re.compile(r'^(?:post|publish|tweet|reply|share|invite|donate|transfer|unsubscribe|deactivate|trash|erase|empty trash|'
+                           r'reserve|rsvp|clear (?:all|completed|history|data))\b', re.I)
+_THING = r'(?:the |this |that |these |my |your |our |his |her |their |a |an )?(?:new |selected )?'
+COMMITS = re.compile(
+    r'\b(?:send(?:s|ing)? (?:it\b|' + _THING + r'(?:message|e-?mail|reply|dm|tweet|post|invite|invitation|form|money|payment)\b)|'
+    r'(?:to|and) (?:send|pay|buy|purchase|delete|remove|subscribe|publish|post|book|sign ?(?:in|up)|log ?in|check ?out)\b|'
+    r'pay(?:ing)? (?:for|now|the|with|\$|£|€|₦)|(?:complet|confirm|authori[sz]|finali[sz])\w* ' + _THING + r'(?:purchase|payment|order|booking|deletion|transfer)\b|'
+    r'plac(?:e|ing) ' + _THING + r'order\b|submit(?:s|ting)? ' + _THING + r'(?:order|payment|message|e-?mail|reply|booking|application)\b|'
+    r'delet(?:e|es|ing) ' + _THING + r'\w+|sign(?:s|ing)? (?:in|up)\b|log(?:s|ging)? in\b)', re.I)
+# 'to see how to sign up', 'search for how to buy a house': what the person will learn, not what the step does
+INFORMATIONAL = re.compile(r'\b(?:how (?:much|to|do)|what it costs|(?:see|find(?: out)?|learn|read|view|search(?:ing)? for|look(?:ing)? (?:up|for)|information (?:on|about)|'
+                           r'details (?:on|about))\b)[^.;!?\n]*', re.I)
+MESSAGE_FIELD = re.compile(r'\b(?:message|reply|compose|comment|chat|tweet|post|e-?mail body|what\'s happening)\b', re.I)
+SEARCH_FIELD = re.compile(r'\bsearch\b|\baddress bar\b', re.I)
+PAYMENT_FIELD = re.compile(r'\b(?:payment|checkout|amount to (?:pay|send)|billing|place order)\b', re.I)
+TICKING = re.compile(r'\b(?:(?:un)?tick(?:ing)?|(?:un)?check(?:ing)?(?= )(?! ?out\b)|toggl(?:e|ing)|check(?:ing)? (?:it )?off|check ?box|mark(?:ing)?\b.{0,80}\b(?:complete[d]?|done))\b', re.I)
+HARD_LABEL = re.compile(r'\b(?:place (?:the |your )?order|order now|buy now|pay|checkout|check out|confirm|delete account|send|sign ?in|log ?in)\b', re.I)
+LONG_LABEL = 6   # more words than this is a link or an article title, judged only by how it starts
+TICK_OR_EDIT = 'tick'
+
+
+def _without(text, typed_texts):
+    """The text without what the agent itself typed earlier: 'Press Enter to add buy milk' buys nothing."""
+    for typed in sorted((t.strip() for t in typed_texts), key=len, reverse=True):
+        if len(typed.split()) > 1 or len(typed) > 8:
+            text = re.sub(re.escape(typed), ' ', text, flags=re.I)
+    return text
+
+
+def _intent(explanation, typed_texts):
+    return INFORMATIONAL.sub(' ', _without(_affirmative(explanation), typed_texts))
+
+
+def _command_label(label, typed_texts):
+    """Is this label a button that commits something? A to-do the agent typed or a long article title is not."""
+    own = label.strip().lower() in {t.strip().lower() for t in typed_texts if len(t.split()) > 1}
+    if own and not HARD_LABEL.search(label):
+        return False
+    if len(label.split()) > LONG_LABEL:
+        label = ' '.join(label.split()[:2])
+    return risky_label(label) or bool(COMMAND_LABEL.search(BENIGN.sub(' ', label).strip()))
+
+
+def submits(action):
+    """Enter, Return, Ctrl+S or typed text ending a line: it sends whatever form or box has the focus."""
+    return action['action'] != 'left_click' and may_change(action) and action['action'] in ('key', 'type')
+
+
+def risky_step(action, explanation, label, typed_texts=()):
+    """Would this step itself pay, order, send, delete or sign in? Judged from the action and what it acts on."""
+    if not may_change(action):   # scrolling and typing without Enter submit nothing
+        return False
+    label = str(label or '').strip()
+    intent = _intent(explanation, typed_texts)
+    commits = bool(COMMITS.search(BENIGN.sub(' ', intent)))
+    if action['action'] == 'open_url':
+        return commits
+    if submits(action):
+        if SEARCH_FIELD.search(label):   # Enter in a search box or the address bar only looks something up
+            return False
+        if SECRET_FIELD.search(label) or PAYMENT_FIELD.search(label):
+            return True
+        if MESSAGE_FIELD.search(label):
+            return True
+        return commits or bool(label and _command_label(label, typed_texts))
+    if TICKING.search(str(explanation) + ' ' + label) and not HARD_LABEL.search(label):
+        return False
+    if GENERIC_LABEL.match(label):
+        return commits or looks_risky(intent) or bool(label and risky_label(label))
+    return commits or _command_label(label, typed_texts)
+
+
 def host_of(url):
     text = str(url or '').strip()
     if not text:
         return ''
     return (urllib.parse.urlsplit(text if '//' in text else '//' + text).hostname or '').lower()
+
+
+# Endings under which each name belongs to someone else: a.github.io and b.github.io are two different sites.
+SHARED_SUFFIXES = frozenset(
+    'github.io gitlab.io vercel.app netlify.app pages.dev workers.dev web.app firebaseapp.com herokuapp.com onrender.com fly.dev '
+    'railway.app replit.app repl.co glitch.me surge.sh trycloudflare.com ngrok.io ngrok-free.app azurewebsites.net cloudfront.net '
+    'amazonaws.com appspot.com run.app myshopify.com blogspot.com wordpress.com substack.com notion.site webflow.io framer.website '
+    'wixsite.com squarespace.com weebly.com sharepoint.com zendesk.com atlassian.net '
+    'co.uk org.uk ac.uk gov.uk me.uk com.ng org.ng edu.ng gov.ng co.za com.au net.au org.au co.nz co.in co.jp co.kr co.ke com.br com.gh '
+    'com.mx com.ar com.tr com.sg com.hk com.cn'.split())
+
+
+def site_of(host):
+    """The name one owner registers: docs.maritime.sh -> maritime.sh, x.github.io -> x.github.io."""
+    parts = host.split('.')
+    if len(parts) <= 2 or all(p.isdigit() for p in parts):
+        return host
+    keep = 3 if '.'.join(parts[-2:]) in SHARED_SUFFIXES else 2
+    return '.'.join(parts[-keep:])
+
+
+def shop_of(url):
+    """The Shopify store an address belongs to, or ''. admin.shopify.com is shared by every store."""
+    text = str(url or '').strip().lower()
+    parts = urllib.parse.urlsplit(text if '//' in text else '//' + text)
+    host = parts.hostname or ''
+    if host == 'admin.shopify.com':
+        found = re.match(r'/store/([^/]+)', parts.path)
+        return found.group(1) if found else ''
+    return host[:-len('.myshopify.com')] if host.endswith('.myshopify.com') else ''
+
+
+def same_site(target, url):
+    """Is the address on the target's site: the same host, www or a subdomain of the same owner, or the same Shopify store."""
+    here, there = host_of(url), host_of(target)
+    mine, theirs = shop_of(url), shop_of(target)
+    if mine and theirs:
+        return mine == theirs
+    if here == there:
+        return True
+    here, there = here.removeprefix('www.'), there.removeprefix('www.')
+    if here == there:
+        return True
+    if here in SHARED_SUFFIXES or there in SHARED_SUFFIXES or '.' not in here or '.' not in there:
+        return False
+    return site_of(here) == site_of(there)
 
 
 def target_from(text):
@@ -170,7 +294,7 @@ class AutoRun:
             self._runs[sid] = {'id': secrets.token_hex(6), 'running': True, 'state': 'running', 'steps': 0, 'done': False, 'reason': None,
                                'suggestion': None, 'stop': False, 'task': task.strip(), 'computer': computer, 'limit': limit,
                                'target': target, 'history': [], 'notes': [], 'effects': [], 'handled': set(), 'last': [],
-                               'irreversible_labels': {}, 'warned': False}
+                               'irreversible_labels': {}, 'warned': False, 'typed': []}
         self.sessions.record(sid, 'session_autorun_started', {'task': task.strip()[:300], 'target': target, 'run': self._runs[sid]['id']})
         self._spawn(sid, self._run, sid, True)
         return self.status(sid)
@@ -253,7 +377,8 @@ class AutoRun:
             run = self._runs.setdefault(sid, {'id': secrets.token_hex(6), 'running': False, 'state': 'idle', 'steps': 0, 'done': False,
                                               'reason': None, 'suggestion': None, 'stop': False, 'task': '', 'computer': computer,
                                               'limit': self.max_steps, 'target': target, 'history': [], 'notes': [], 'effects': [],
-                                              'handled': set(), 'last': [], 'irreversible_labels': {}, 'warned': False})
+                                              'handled': set(), 'last': [], 'irreversible_labels': {}, 'warned': False,
+                                              'typed': []})
         reply = {'explanation': str(description or 'Approved by you')[:300], 'action': action, 'page_url': '', 'target': ''}
         outcome = self._dispatch(sid, run, reply, approved=True, category=None, key='manual:' + secrets.token_hex(8))
         return outcome
@@ -294,7 +419,7 @@ class AutoRun:
         resources, agent = self._agent(sid)
         if isinstance(agent.get('target'), dict) and agent['target'].get('host'):
             found = target_from(task)
-            if found and found['host'] != agent['target']['host']:
+            if found and not same_site(agent['target']['url'], found['url']):
                 raise ValueError(f"This session is bound to {agent['target']['host']}; the task names {found['host']}. Start a new session for another site.")
             return agent['target']
         found = target_from(task)
@@ -405,7 +530,8 @@ class AutoRun:
         except MaritimeError as error:
             if error.kind not in ('rejected', 'not_found') or error.status == 404:
                 raise
-            for step in ({'action': 'key', 'text': 'ctrl+l'}, {'action': 'type', 'text': url + '\n'}):
+            # a new tab first: a popup window left focused has an address bar that cannot be typed into
+            for step in ({'action': 'key', 'text': 'ctrl+t'}, {'action': 'key', 'text': 'ctrl+l'}, {'action': 'type', 'text': url + '\n'}):
                 self.live.action(run['computer'], step)
             how = 'address bar'
         self.sessions.record(sid, 'autorun_opened_target', {'url': url, 'how': how})
@@ -544,23 +670,25 @@ class AutoRun:
     # -- one step ------------------------------------------------------------------------------------
     def _step(self, sid, run, reply, approved=False, category=None, key=None):
         """Check, record, run and settle one step. False ends the run (already ended); 'rejected' asks the model again."""
-        explanation, action = str(reply.get('explanation') or '').strip(), reply['action']
+        explanation = str(reply.get('explanation') or '').strip()
+        action = cap_scroll(reply['action'])
+        reply = {**reply, 'action': action}
         label = str(reply.get('target') or '').strip()[:120]
         page = str(reply.get('page_url') or '').strip()[:500]
         typed = action.get('text') if action['action'] in ('type', 'triple_click') else None
         if not approved:
-            words = ' '.join(x for x in (explanation, label) if x)
             if looks_secret(typed) or fills_secret(action, explanation, label):
                 secret = str(action.get('text') or '')   # never shown, logged or kept: the person types it on the computer
                 shown = explanation.replace(secret, '••••') if len(secret) > 2 else explanation
                 self._ask(sid, shown or 'a step that types sensitive details', {**action, 'text': '••••'},
                           'it enters a password, card or security code; please type it yourself', approvable=False)
                 return False
-            # Only a step that can submit something (click, Enter, typed newline, opening a URL) is judged by what it is for:
-            # "scroll down to find the Place order button" cannot place an order; the click on it is stopped.
-            if (may_change(action) and (looks_risky(explanation) or risky_label(label))) or looks_risky(typed):
+            # Only a step that can submit something (click, Enter, typed newline, opening a URL) is judged, by what it acts on:
+            # "scroll down to find the Place order button" and typing "buy milk" commit nothing; the click or Enter is judged.
+            if risky_step(action, explanation, label, run['typed']):
+                words = ' '.join(x for x in (_intent(explanation, run['typed']), label) if x)
                 self._ask(sid, explanation or 'a step that may change something that cannot be undone', action,
-                          'it may pay, order, send, delete or sign in', category=risk_category(' '.join(x for x in (words, typed or '') if x)))
+                          'it may pay, order, send, delete or sign in', category=risk_category(words))
                 self._remember(run, reply)
                 return False
             off = self._off_target(run, action, page)
@@ -581,6 +709,8 @@ class AutoRun:
             return False
         if outcome == 'rejected':
             return 'rejected'
+        if typed:
+            run['typed'].append(str(typed))
         run['history'].append((explanation or action['action']) + ' [' + action['action'] + ']' + (' (approved by the person)' if approved else ''))
         self._set(sid, steps=run['steps'] + 1)
         if explanation:
@@ -603,11 +733,11 @@ class AutoRun:
         if not target:
             return None
         if action['action'] in ('open_url', 'type', 'triple_click'):
-            dest = host_of((URLISH.search(str(action.get('text') or action.get('url') or '')) or [''])[0])
-            if dest and dest != target['host']:
-                return f'it would open {dest}, not {target["host"]}'
+            dest = (URLISH.search(str(action.get('text') or action.get('url') or '')) or [''])[0]
+            if host_of(dest) and not same_site(target['url'], dest):
+                return f'it would open {host_of(dest)}, not {target["host"]}'
         seen = host_of(page)
-        if seen and seen != target['host'] and may_change(action):
+        if seen and not same_site(target['url'], page) and may_change(action):
             return f'the browser is on {seen}, not {target["host"]}'
         return None
 
@@ -628,7 +758,9 @@ class AutoRun:
         action = reply['action']
         page = str(reply.get('page_url') or '')
         server = (run['target'] or {}).get('host') or 'maritime-computer'
-        args = {**action, 'page': host_of(page), 'target': str(reply.get('target') or '')[:120]}
+        # 'turn' moves on whenever a different step ran in between, so Enter after each new to-do is not "the same action again"
+        turn = run.get('turn', 0) + (json.dumps(action, sort_keys=True) != run.get('signature'))
+        args = {**action, 'page': host_of(page), 'target': str(reply.get('target') or '')[:120], 'turn': f"{run['id']}:{turn}"}
         return {'channel': 'autorun', 'server': server, 'description': (str(reply.get('explanation') or '').strip() or 'Agent ran ' + action['action'])[:300], 'tool': 'computer.' + action['action'], 'args': args,
                 'args_redacted': redact(args), 'args_hash': args_hash(server, 'computer.' + action['action'], args),
                 'category': category, 'op_key': f"autorun:{run['id']}:{key}", 'resources': []}
@@ -656,16 +788,14 @@ class AutoRun:
                 self._unverified_note(sid, run, str(error) or type(error).__name__)
         else:
             try:
-                decision = self.gate.begin(sid, gate_action, probe)
+                # no waiting row in the ledger: the agent asks with its own card, and the step is recorded once, when it runs
+                decision = self.gate.begin(sid, gate_action, probe, approved=approved, record_wait=False)
             except Exception as error:
                 decision = {'decision': 'refuse', 'reason': str(error)}
-            if decision['decision'] == 'require_approval' and not approved:
+            if decision['decision'] == 'require_approval':
                 self._ask(sid, explanation, action, decision.get('reason') or 'policy requires approval', category=category)
                 self._remember(run, reply)
                 return 'refused'
-            if decision['decision'] == 'require_approval':   # approved by the person: use the Gate's own approval ticket
-                self.gate.approve(sid, decision['effect'], 'approve')
-                decision = self.gate.begin(sid, {**gate_action, 'op_key': gate_action['op_key'] + ':run'}, probe)
             if decision['decision'] == 'refuse':
                 if decision.get('reason') == 'Session is paused':
                     return 'rejected' if self._halt(sid) is None else self._stopped(sid)
@@ -680,12 +810,18 @@ class AutoRun:
                 if not self.gate.wait_for_release(sid, eid, decision['until']):
                     self._end(sid, 'stopped', 'The held step was cancelled before it ran')
                     return 'failed'
+        signature = json.dumps(action, sort_keys=True)
+        if signature != run.get('signature'):
+            run['turn'], run['signature'] = run.get('turn', 0) + 1, signature
         run['effects'].append(eid)
+        watch = None if probe or not changing or category in ('send', 'financial') else self._screen_before(sid, run, action)
         try:
             self.live.action(run['computer'], action)
         except Exception as error:
             return self._action_failed(sid, run, eid, action, error)
         self._settle(sid, run, eid, action, probe, changing, explanation, reply)
+        if watch:
+            self._screen_after(sid, run, eid, watch)
         return 'ok'
 
     def _stopped(self, sid):
@@ -707,6 +843,37 @@ class AutoRun:
             return 'rejected'
         self._end(sid, 'failed', 'Stopped by an error: ' + (str(error) or type(error).__name__))
         return 'failed'
+
+    def _screen_before(self, sid, run, action):
+        """Part 3, off unless switched on: what the page showed before a changing step on a site nothing else watches."""
+        screen = self.adapters.get('screen')
+        if not screen or action['action'] == 'open_url':
+            return None
+        try:
+            return (screen, *screen.snapshot({'computer': run['computer']}))
+        except Exception as error:
+            self._screen_note(sid, run, error)
+            return None
+
+    def _screen_after(self, sid, run, eid, watch):
+        screen, url, before = watch
+        try:
+            self.sleep(1.5)
+            now, after = screen.snapshot({'computer': run['computer']}, names=list(before))
+        except Exception as error:
+            return self._screen_note(sid, run, error)
+        changed = probes.changed_keys(before, after)
+        if now != url or not changed:   # another page is navigation, not a change that can be put back
+            return
+        target = {'computer': run['computer'], 'url': 'https://' + url, 'names': sorted(set(before) | set(after))}
+        self.sessions.annotate(sid, eid, probe={'source': 'screen', 'target': target}, source='screen', before=before,
+                               inverse='restore_conditional')
+        self.sessions.observe(sid, eid, after, {k: 'state' for k in changed})
+
+    def _screen_note(self, sid, run, error):
+        if not run.get('screen_warned'):
+            run['screen_warned'] = True
+            self.chat.add(sid, 'system', ('A step could not be read from the page, so it cannot be undone: ' + str(error))[:3900])
 
     def _unverified_note(self, sid, run, reason):
         with self._lock:

@@ -1,4 +1,4 @@
-"""Where a live task starts: the address it names, else the connected shop, so plain-words tasks can be undone."""
+"""Where a live task starts: the address it names, the connected shop when the task is about it, else nowhere."""
 import json
 import shutil
 import subprocess
@@ -19,9 +19,16 @@ class TaskTargetTests(unittest.TestCase):
         out = subprocess.run(['node', '-e', script], capture_output=True, text=True, check=True, timeout=30)
         return json.loads(out.stdout)
 
-    def test_plain_words_go_to_the_connected_shop(self):
-        tasks = ['make the burr grinder 5 dollars cheaper', 'Set the kettle to 79.50.Then save', 'Email-style text: bob@gmail.com', 'e.g. rename it']
-        self.assertEqual(self.targets(tasks), [SHOP] * 4)
+    def test_tasks_about_the_store_go_to_the_connected_shop(self):
+        tasks = ['make the burr grinder 5 dollars cheaper', 'Set the kettle to 79.50.Then save', 'Rename the Espresso Machine to Espresso Pro',
+                 'Lower all product prices by 5%', 'Change the title of a product in my store', 'Mark the pour-over kettle as draft',
+                 'what is the price of the burr grinder in our shop?']
+        self.assertEqual(self.targets(tasks), [SHOP] * len(tasks))
+
+    def test_other_tasks_are_left_to_browse_freely(self):
+        tasks = ["what's the weather in Lagos this weekend", 'Email-style text: bob@gmail.com', 'e.g. rename it', 'add buy milk to my todo list',
+                 'find the price of a burr grinder on Amazon', 'how much does a burr grinder cost', 'find the nearest book store', 'book a dentist']
+        self.assertEqual(self.targets(tasks), [None] * len(tasks))
 
     def test_a_named_address_wins(self):
         tasks = ['Open https://en.wikipedia.org/wiki/Coffee, and read it', 'Open example.com and read the heading.', 'Look at WWW.Example.org/a?b=1.', f'Open {SHOP} and go']

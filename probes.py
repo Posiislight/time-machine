@@ -2,8 +2,8 @@
 import json
 import os
 
-SOURCE_TIER = {'gmail': 'service', 'calendar': 'service', 'sheets': 'service', 'store': 'service', 'shopify': 'service', 'page': 'page', 'maritime_file': 'service', 'maritime_shell': 'service'}
-SOURCE_LABEL = {'gmail': 'Google Gmail', 'calendar': 'Google Calendar', 'sheets': 'Google Sheets', 'store': 'Northwind Supply', 'shopify': 'Shopify', 'page': 'the page', 'maritime_file': 'the Maritime computer', 'maritime_shell': 'the Maritime computer'}
+SOURCE_TIER = {'gmail': 'service', 'calendar': 'service', 'sheets': 'service', 'store': 'service', 'shopify': 'service', 'page': 'page', 'maritime_file': 'service', 'maritime_shell': 'service', 'screen': 'page'}
+SOURCE_LABEL = {'gmail': 'Google Gmail', 'calendar': 'Google Calendar', 'sheets': 'Google Sheets', 'store': 'Northwind Supply', 'shopify': 'Shopify', 'page': 'the page', 'maritime_file': 'the Maritime computer', 'maritime_shell': 'the Maritime computer', 'screen': 'the page'}
 MAX_KEYS = 200
 APP = 'app:'   # any connected app, read and restored through its own tools (tool_probe.py): 'app:<server>'
 MAX_BYTES = 256_000
@@ -32,6 +32,9 @@ def changed_keys(before, after):
 
 def evidence(source, detail):
     ok = sum(1 for d in detail if d['ok'])
+    if source == 'screen':   # a model read the picture: never worded as an API confirmation
+        word = 'Put back, checked on the page' if ok == len(detail) else 'Not restored, checked on the page'
+        return f'{word}: {ok} of {len(detail)} values match'
     if tier(source) == 'page':
         return f'Shown on the page: {ok} of {len(detail)} values match'
     return f'Confirmed by {label(source)}: {ok} of {len(detail)} values match'
@@ -72,6 +75,9 @@ class ProbeAdapter:
 def registry():
     from page_probe import PageProbe   # lazy: page_probe imports this module
     adapters = {'page': PageProbe()}
+    import page_vision   # lazy: page_vision imports this module
+    if page_vision.enabled():
+        adapters['screen'] = page_vision.PageVision()
     url, token = os.environ.get('STORE_URL', '').strip(), os.environ.get('STORE_ADMIN_TOKEN', '').strip()
     if url and token:
         from store_probe import StoreProbe   # lazy: store_probe imports this module

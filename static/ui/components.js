@@ -26,6 +26,7 @@ const REVERSIBILITY = {
   reversible: ['ok', 'rotate-ccw', 'Reversible'], conditional: ['warn', 'triangle-alert', 'Conditional'],
   'read-only': ['neutral', 'eye', 'Read-only'], irreversible: ['bad', 'lock', 'Irreversible'],
   selective: ['info', 'rotate-ccw', 'Selective'], compensable: ['warn', 'repeat', 'Compensable'],
+  'not-run': ['neutral', 'circle-minus', 'Did not run'],
   unresolved: ['warn', 'circle-help', 'Unresolved'], unobserved: ['warn', 'circle-help', 'Outcome not observed'], recovery: ['info', 'undo-2', 'Recovery step'],
 };
 export function reversibility(kind) {
@@ -37,7 +38,7 @@ const STATUS = {
   running: ['ok', 'Running'], paused: ['warn', 'Paused'], recovering: ['info', 'Recovering'], 'awaiting review': ['warn', 'Awaiting review'],
   idle: ['neutral', 'Idle'], completed: ['neutral', 'Completed'], failed: ['bad', 'Failed'],
   simulated: ['warn', 'Simulated'], finished: ['neutral', 'Finished'], incomplete: ['warn', 'Incomplete'], stopped: ['neutral', 'Stopped'],
-  interrupted: ['bad', 'Interrupted'], 'awaiting approval': ['warn', 'Needs approval'],
+  interrupted: ['bad', 'Interrupted'], 'awaiting approval': ['warn', 'Needs approval'], 'not started': ['neutral', 'Not started'],
 };
 export function statusBadge(state) {
   const [t, label] = STATUS[String(state || '').toLowerCase()] || ['neutral', String(state || 'Unknown')];
@@ -93,13 +94,33 @@ export function stateTable(rows) {
   }));
 }
 
-/** Pairs two flat objects into stateTable rows. */
-export function diffRows(before, after, rowTone = 'info', order = null) {
+const capital = text => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** A recorded key as a name a person can read: 'shopify:variant:1:2:burr-grinder:price' -> 'Burr grinder price'. */
+export function readableKey(key) {
+  const parts = String(key).split(':');
+  if (parts[0] === 'shopify') {
+    if (parts.length < 5) return 'Order';
+    const field = parts[parts.length - 1];
+    return capital(parts[parts.length - 2].replace(/[/-]/g, ' ')) + ' ' + (field === 'compare_at' ? 'compare-at price' : field);
+  }
+  if (parts[0] === 'store' && parts.length > 1) {
+    const rest = parts.slice(parts[1] === 'cart' ? 2 : 1);
+    if (rest[0] === 'item' && rest.length >= 3) return capital(rest[1].replace(/[_-]/g, ' ')) + ' ' + (rest[rest.length - 1] === 'qty' ? 'quantity' : rest[rest.length - 1]);
+    return capital(rest.join(' ').replace(/[_-]/g, ' '));
+  }
+  return String(key);
+}
+
+const readableValue = (key, value) => (/:status$/.test(key) && typeof value === 'string' ? capital(value.toLowerCase()) : value);
+
+/** Pairs two flat objects into stateTable rows. labels: {key: name} from the server, used before the key itself. */
+export function diffRows(before, after, rowTone = 'info', order = null, labels = null) {
   const keys = [...new Set([...Object.keys(before || {}), ...Object.keys(after || {})])];
   if (order && order.length) keys.sort((a, b) => (order.indexOf(a) + 1 || 999) - (order.indexOf(b) + 1 || 999));
   return keys.map(k => {
     const a = (before || {})[k], b = (after || {})[k];
-    return { field: k, before: a, after: b, tone: String(a) === String(b) ? 'neutral' : rowTone };
+    return { field: (labels && labels[k]) || readableKey(k), before: readableValue(k, a), after: readableValue(k, b), tone: String(a) === String(b) ? 'neutral' : rowTone };
   });
 }
 
@@ -175,9 +196,11 @@ export const UNDO_MARKS = {
   irreversible: { label: 'Cannot be undone', color: 'var(--bad)', shape: 'square' },
   undone: { label: 'Already undone', color: 'var(--ok)', shape: 'ring with undo mark' },
   failed: { label: 'Did not complete', color: 'var(--bad)', shape: 'circle with cross' },
+  'not-run': { label: 'Did not run', color: 'var(--tx-3)', shape: 'hollow grey circle' },
 };
 
 export function nodeKind(effect, index, now, reverted = []) {
+  if (effect.reversibility === 'not-run') return 'not-run';
   if (effect.status === 'not_completed') return 'failed';
   if (effect.status === 'undone' || reverted.includes(effect.id)) return 'undone';
   return ['reversible', 'read-only', 'irreversible'].includes(effect.reversibility) ? effect.reversibility : 'conditional';
@@ -185,7 +208,7 @@ export function nodeKind(effect, index, now, reverted = []) {
 
 /** Index (0-based) of the last action still in effect, -1 when nothing is. Undone and failed actions are not in effect. */
 export function positionIndex(effects, reverted = []) {
-  for (let i = effects.length - 1; i >= 0; i--) if (!['undone', 'not_completed'].includes(effects[i].status) && !reverted.includes(effects[i].id)) return i;
+  for (let i = effects.length - 1; i >= 0; i--) if (!['undone', 'not_completed'].includes(effects[i].status) && effects[i].reversibility !== 'not-run' && !reverted.includes(effects[i].id)) return i;
   return -1;
 }
 
@@ -193,6 +216,7 @@ function node(kind, x, y, extra = {}) {
   const g = s('g', { transform: `translate(${x} ${y})`, class: 'tl-node tl-' + kind });
   if (kind === 'reversible') g.appendChild(s('circle', { r: 5.5, fill: 'var(--ok)' }));
   else if (kind === 'read-only') g.appendChild(s('circle', { r: 3, fill: 'var(--tx-3)' }));
+  else if (kind === 'not-run') g.appendChild(s('circle', { r: 4.5, fill: 'var(--bg-0)', stroke: 'var(--tx-3)', 'stroke-width': 1.4 }));
   else if (kind === 'conditional') g.appendChild(s('path', { d: 'M0 -7 L7 5.5 L-7 5.5 Z', fill: 'var(--warn)', stroke: 'var(--bg-0)', 'stroke-width': 1, 'stroke-linejoin': 'round' }));
   else if (kind === 'irreversible') g.appendChild(s('rect', { x: -5.5, y: -5.5, width: 11, height: 11, rx: 1.5, fill: 'var(--bad)' }));
   else if (kind === 'undone' || kind === 'reverted') g.append(s('circle', { r: 6.5, fill: 'var(--bg-0)', stroke: 'var(--ok)', 'stroke-width': 1.8 }),
