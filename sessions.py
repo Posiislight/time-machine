@@ -13,7 +13,7 @@ JSON_COLUMNS = ('probe', 'before', 'after', 'changed', 'depends_on', 'args_redac
 STATUSES = ('pending', 'unknown', 'completed', 'not_completed', 'held', 'awaiting_approval')
 META_COLUMNS = ('category', 'channel', 'server', 'tool', 'server_version', 'args_redacted', 'args_hash', 'resources',
                 'response', 'confidence', 'pattern_id', 'parent', 'hold_until', 'outcome', 'approval')
-ANNOTATABLE = ('response', 'outcome', 'approval', 'hold_until', 'pattern_id', 'inverse', 'probe', 'source', 'before', 'after', 'changed')
+ANNOTATABLE = ('category', 'response', 'outcome', 'approval', 'hold_until', 'pattern_id', 'inverse', 'probe', 'source', 'before', 'after', 'changed')
 UNRESOLVED = ('pending', 'unknown', 'held')
 UNRESOLVED_OR_WAITING = ('pending', 'unknown', 'held', 'awaiting_approval')
 

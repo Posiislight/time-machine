@@ -137,6 +137,8 @@ class Undo:
         return adapter
 
     def _drift(self, adapter, effect, current):
+        if hasattr(adapter, 'drift'):
+            return adapter.drift(effect['probe'].get('target'), effect.get('after') or {}, current, _keys(effect, 'state'))
         return adapter.matches(effect.get('after') or {}, current, _keys(effect, 'state'))
 
     def preview(self, sid, eid):
@@ -164,7 +166,10 @@ class Undo:
                     reasons.append(f"{e['detail']}: could not read {e['source']} ({error})")
                 else:   # only keys this undo touches, so unrelated activity keeps the receipt valid
                     current = {k: snapshot[k] for k in _keys(e, 'state', 'derived') if k in snapshot}
-                    drift = [d for d in self._drift(adapter, e, current) if not d['ok']]
+                    try:
+                        drift = [d for d in self._drift(adapter, e, current) if not d['ok']]
+                    except ValueError as error:
+                        reasons.append(f"{e['detail']}: {error}")
                 if drift:
                     reasons.append(f"{e['detail']}: changed since it was recorded")
             if e['status'] != 'undone' and cls in ('reversible', 'conditional'):
@@ -268,8 +273,17 @@ class Undo:
             current = adapter.read(target)
         except Exception as error:
             return failed(error)
-        drift = self._drift(adapter, e, current)
+        try:
+            drift = self._drift(adapter, e, current)
+        except ValueError as error:   # nothing left to compare with
+            return failed(error)
         if not all(d['ok'] for d in drift):
+            back = adapter.already(target, before, current, _keys(e, 'state')) if hasattr(adapter, 'already') else None
+            if back:   # nothing was written: the site had not kept the change
+                verify(source, tier, 'match', back)
+                self.sessions.mark_undone(sid, e['id'], f'The site had not kept this change: opened again, the page shows the earlier values ({len(back)} of {len(back)})')
+                result['undone'].append(e['id'])
+                return None
             verify(source, tier, 'drift', drift)
             self.sessions.record(sid, 'undo_drift', {'id': e['id'], 'keys': [d['key'] for d in drift if not d['ok']]})
             return 'drift'

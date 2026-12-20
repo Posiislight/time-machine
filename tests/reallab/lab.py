@@ -11,6 +11,7 @@ import base64
 import io
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -33,21 +34,22 @@ def load_env():
 
 class LocalComputer:
     """The calls the app makes on a Maritime computer, against a local browser. Playwright objects stay on one thread."""
-    def __init__(self, page, log):
+    def __init__(self, page, log, port):
         import live
-        self.page, self.log, self.model = page, log, live.Live()
+        self.tab, self.log, self.port, self.model = page, log, port, live.Live()
+        self.page = self.page_pumped
         self.model._frames = {}
         self.model.capture = lambda cid: self.capture(cid)
 
     def capture(self, cid):
         from PIL import Image, ImageDraw, ImageFont
-        shot = Image.open(io.BytesIO(self.page.screenshot(timeout=20000)))
+        shot = Image.open(io.BytesIO(self.tab.screenshot(timeout=20000)))
         whole = Image.new('RGB', (SIZE[0], SIZE[1] + BAR), '#dee1e6')
         draw = ImageDraw.Draw(whole)
         font = ImageFont.load_default(15)
         draw.rounded_rectangle((90, 48, 1180, 80), 14, fill='white')
         draw.text((14, 54), '<  >  C', fill='#444', font=font)
-        draw.text((106, 54), self.page.url.split('://', 1)[-1][:130], fill='#222', font=font)
+        draw.text((106, 54), self.tab.url.split('://', 1)[-1][:130], fill='#222', font=font)
         whole.paste(shot.convert('RGB'), (0, BAR))
         out = io.BytesIO()
         whole.save(out, 'JPEG', quality=75)
@@ -55,7 +57,7 @@ class LocalComputer:
 
     def action(self, cid, action):
         self.log.append({'action': action, 'at': round(time.time(), 1)})
-        kind, page = action['action'], self.page
+        kind, page = action['action'], self.tab
         x, y = (action.get('coordinate') or [SIZE[0] // 2, 400])[:2]
         if kind in ('left_click', 'triple_click'):
             page.mouse.click(x, y - BAR, click_count=3 if kind == 'triple_click' else 1)
@@ -82,13 +84,39 @@ class LocalComputer:
         page.wait_for_timeout(700)
         return {}
 
+    def page_call(self, args):
+        import subprocess
+        import zlib
+        import live
+        given = base64.b64encode(zlib.compress(json.dumps({**args, 'port': self.port, 'offset': [0, BAR]}).encode())).decode()
+        out = subprocess.run([sys.executable, str(live.PAGE_AGENT), given], capture_output=True, text=True, timeout=60).stdout.strip()
+        return live.unpack_page(out)
+
+    def page_pumped(self, cid, args):
+        """The app's own reader, run as on Maritime: a separate program talking to the browser. Playwright must keep turning meanwhile."""
+        box = {}
+
+        def go():
+            try:
+                box['ok'] = self.page_call(args)
+            except Exception as error:
+                box['bad'] = error
+        worker = threading.Thread(target=go)
+        worker.start()
+        while worker.is_alive():
+            self.tab.wait_for_timeout(50)
+        self.log.append({'page': {k: v for k, v in args.items()}, 'got': box.get('ok') or str(box.get('bad'))})
+        if 'bad' in box:
+            raise box['bad']
+        return box['ok']
+
     def suggest(self, cid, task):
         reply = self.model.suggest(cid, task)
         self.log.append({'agent': reply})
         return reply
 
 
-def run_case(case, out, headed=False):
+def run_case(case, out, headed=False, design='page'):
     from playwright.sync_api import sync_playwright
     import page_vision
     import undo
@@ -98,10 +126,13 @@ def run_case(case, out, headed=False):
     from core import Store
     from sessions import Sessions
 
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
     log, result = [], {'case': case.name, 'site': case.url, 'kind': case.kind, 'change': case.change}
     began = time.time()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, sync_playwright() as p:
-        browser = p.chromium.launch(headless=not headed, args=['--disable-blink-features=AutomationControlled'])
+        browser = p.chromium.launch(headless=not headed, args=['--disable-blink-features=AutomationControlled', f'--remote-debugging-port={port}'])
         context = browser.new_context(viewport={'width': SIZE[0], 'height': SIZE[1]}, locale='en-US',
                                       user_agent='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36')
         page = context.new_page()
@@ -110,13 +141,16 @@ def run_case(case, out, headed=False):
             page.wait_for_timeout(case.settle)
             case.prepare(page)
             page.wait_for_timeout(500)
-            computer = LocalComputer(page, log)
+            computer = LocalComputer(page, log, port)
 
             def ask(prompt, shot):
                 reply = page_vision.ask_model(prompt, shot)
                 log.append({'read': reply, 'names_given': 'Use exactly' in prompt})
                 return reply
             adapters = {'screen': page_vision.PageVision(computer, ask=ask)}
+            if design == 'page':
+                import page_state
+                adapters['web'] = page_state.PageState(computer, by_hand=adapters['screen'])
             store = Store(os.path.join(tmp, 't.db'))
             sessions = Sessions(store)
             agent = AutoRun(sessions, Control(store), Chat(store), live=computer, adapters=adapters, step_delay=0)
@@ -134,6 +168,7 @@ def run_case(case, out, headed=False):
                     run = agent._runs.setdefault(sid, new_run(agent, sid))
                 outcome = agent._dispatch(sid, run, reply, approved=case.approved, category=case.category, key=f'lab:{at}')
                 log.append({'outcome': outcome, 'url_after': page.url})
+            page.wait_for_timeout(800)
             result['truth_after'] = case.truth(page)
             page.reload(wait_until='domcontentloaded', timeout=45000)
             page.wait_for_timeout(case.settle)
@@ -166,8 +201,10 @@ def run_case(case, out, headed=False):
             browser.close()
     before, after, restored = (result.get(k) for k in ('truth_before', 'truth_after', 'truth_restored'))
     result['changed'] = before != after
+    result['classes'] = sorted({e['class'] + (':page' if any('#Page ' in k for k in (e['changed'] or {})) else '') for e in result.get('effects', [])})
     result['restored'] = bool(result.get('claimed') and restored is not None and restored == before and before != after)
-    result['false_claim'] = bool(result.get('claimed') and not result['restored'])
+    claims = [c for c in result.get('claimed') or [] if 'Put back' in c]
+    result['false_claim'] = bool(claims and restored != before) or bool(claims and before == after)
     result['log'] = log
     (out / f'{case.name}.json').write_text(json.dumps(result, indent=1, ensure_ascii=False, default=str), encoding='utf-8')
     return result
@@ -183,7 +220,7 @@ def line(r):
     if r.get('error'):
         return f"{r['case']:<24} ERROR {r['error'][:140]} ({r['seconds']}s)"
     return (f"{r['case']:<24} changed={r['changed']!s:<5} kept={r.get('truth_kept') == r.get('truth_after')!s:<5} offered={r['offered']!s:<5} "
-            f"restored={r['restored']!s:<5} FALSE_CLAIM={r['false_claim']!s:<5} {r['seconds']}s  {r.get('chat', [])[:1]} {r.get('undo_errors', [])[:1]}")
+            f"restored={r['restored']!s:<5} FALSE_CLAIM={r['false_claim']!s:<5} {r['seconds']}s {r['classes']} {[json.loads(c)['evidence'][:110] for c in r.get('claimed', [])]} {r.get('chat', [])[:1]} {r.get('undo_errors', [])[:1]}")
 
 
 def main():
@@ -191,6 +228,7 @@ def main():
     parser.add_argument('--headed', action='store_true')
     parser.add_argument('--out', default=str(Path(tempfile.gettempdir()) / 'reallab'))
     parser.add_argument('--model', default='z-ai/glm-5.3-flash')   # what the live server uses
+    parser.add_argument('--design', default='page', choices=('page', 'screen'))
     parser.add_argument('cases', nargs='+')
     args = parser.parse_args()
     load_env()
@@ -200,7 +238,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     names = list(CASES) if args.cases == ['all'] else args.cases
     for name in names:
-        print(line(run_case(CASES[name], out, args.headed)), flush=True)
+        print(line(run_case(CASES[name], out, args.headed, args.design)), flush=True)
 
 
 if __name__ == '__main__':

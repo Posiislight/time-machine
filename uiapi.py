@@ -105,6 +105,8 @@ def _name(key):
     key = str(key)
     if key.startswith('file:'):
         return key[len('file:'):]
+    if key.startswith(('web:', 'screen:')) and '#' in key:
+        return key.split('#', 1)[1]
     if '#' in key and key.count('/') >= 2:   # a connected app's field: 'tracker/ticket/TCK-1#title'
         thing, field = key.rsplit('#', 1)
         return f"{thing.split('/', 2)[2]} {field.replace('_', ' ')}"
@@ -199,6 +201,11 @@ def effect_title(effect):
     if not moves:   # the recorded action is a fact; the store read shows it changed nothing
         return (action_phrase(effect) if effect.get('args_redacted') else None) or NO_CHANGE_TITLE
     return moves[0] if len(moves) == 1 else '; '.join(moves[:2]) + (f' and {len(moves) - 2} more' if len(moves) > 2 else '')
+
+
+def page_step(effect):
+    """A step that only opened another page. Rewinding it goes back there; nothing is undone."""
+    return effect.get('source') == 'web' and ((effect.get('probe') or {}).get('target') or {}).get('kind') == 'page'
 
 
 def ui_kind(effect):
@@ -550,6 +557,8 @@ class UiApi:
         sites = {v['source'] if v and v['result'] == 'match' else None for v in checks}
         site = None if simulated or len(sites) != 1 else PROBED_SITES.get(sites.pop())
         fields = {}
+        pages = [eff for eff, _ in undone if page_step(eff)]
+        undone = [(eff, s) for eff, s in undone if not page_step(eff)]
         for eff, _ in sorted(undone, key=lambda p: p[0]['seq']):   # oldest first: its before-state is what the field returned to
             for name, was, _now in state_changes(eff):
                 if was is not None or eff.get('source') != 'store':
@@ -566,7 +575,7 @@ class UiApi:
         elif left:
             text = 'Still in effect: ' + left_text + ('. Undone: ' + undone_text if undone else '') + (' (simulated)' if simulated else '')
         else:
-            text = partly_text or 'Nothing was undone'
+            text = partly_text or ('Returned to the earlier page; no change was undone' if pages else 'Nothing was undone')
         if partly and (undone or left):
             text += '. ' + partly_text
         after = [e for e in events if e['seq'] > run['seq']]
@@ -710,7 +719,7 @@ class UiApi:
                 'failed': len([r for r in rows if r['state'] not in ('running', 'queued', 'not run', 'held_back') and r['state'] not in RESTORED]),
                 'held_back': len([r for r in rows if r['state'] == 'held_back']),
                 'not_run': len([r for r in rows if r['state'] == 'not run']),
-                'page_checked': any(e.get('source') == 'screen' for e in all_effects),
+                'page_checked': any(e.get('source') in probes.PAGE_SOURCES for e in all_effects),
                 'interrupted': interrupted, 'fields': fields, 'started': started, 'elapsed': _seconds(started, finished),
                 'target': f"C{mark['ordinal']}" if mark else None,
                 'finished': finished is not None}
@@ -946,11 +955,14 @@ class UiApi:
         only_kept = (not ok and not failed and not run.get('remaining') and not tally['mismatch'] and not tally['unverified'] and bool(done)
                      and run['state'] == 'Partially restored')
         control = self.rt['control'].get(sid)
-        page_checked = any((by_id.get(d['effect']) or {}).get('source') == 'screen' for _, d in done)
+        page_checked = any((by_id.get(d['effect']) or {}).get('source') in probes.PAGE_SOURCES for _, d in done)
+        only_pages = bool(done) and all(page_step(by_id.get(d['effect']) or {}) for _, d in done)   # moving between pages is never an undone change
         checked = 'put back, checked on the page' if page_checked else 'verified'   # a model read the page: never 'verified'
         verb = 'Simulated restore of' if simulated else 'Restored to'
         # without a checkpoint there is no state to be restored 'to': say what happened instead
-        done_what = f'{verb} {target}' if mark or simulated else 'Changes reversed'
+        done_what = 'Returned to the earlier page' if only_pages else f'{verb} {target}' if mark or simulated else 'Changes reversed'
+        if only_pages:
+            checked = 'no change was undone'
         nothing = not done and not held and not run.get('remaining')
         return {'state': run['state'], 'nothing_reversed': nothing, 'tone': 'warn' if nothing else 'ok' if ok or only_kept else 'bad' if run['state'] == 'Failed' else 'warn', 'simulated': simulated,
                 'only_kept': only_kept,

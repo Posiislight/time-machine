@@ -544,6 +544,8 @@ class AutoRun:
                 run = self._runs[sid]
             if fresh and hasattr(self.live, 'restart_screen'):   # earlier tasks may have used up the screen's connections: start this one clean
                 self.live.restart_screen(run['computer'])
+            if fresh:
+                self._open_page_reader(sid, run)   # before the task's page opens: it may start the browser again
             if fresh and run['target']:
                 self._open_target(sid, run)
             self._loop(sid, run)
@@ -552,6 +554,16 @@ class AutoRun:
                 self._end(sid, 'failed', 'Stopped by an error: ' + (str(error) or type(error).__name__))
             except Exception:
                 pass
+
+    def _open_page_reader(self, sid, run):
+        web = self.adapters.get('web')
+        if not web or self._probe_for(run):   # a connected shop is read through its own API; its browser is left alone
+            return
+        try:
+            web.ready(run['computer'])
+        except Exception as error:
+            run['web'] = False
+            self.sessions.record(sid, 'page_reader_unavailable', {'reason': str(error)[:300]})
 
     def _resume(self, sid, suggestion):
         try:
@@ -652,20 +664,31 @@ class AutoRun:
                 kept.append(e['detail'].split('): ', 1)[-1])
                 continue
             for k in sorted(changed):
-                if changed[k] == 'state':
+                if '#Page ' in k:   # moving between pages changes nothing
+                    continue
+                if e.get('source') in probes.PAGE_SOURCES:
+                    if changed[k] == 'state':
+                        changes.append(f'{k.split("#", 1)[-1]}: {before.get(k) or "not there"} → {after.get(k) or "gone"}')
+                elif changed[k] == 'state':
                     changes.append(f'{k.split(":")[-2] if k.endswith(":qty") else k.split(":")[-1]} {before.get(k)} → {after.get(k)}')
                 elif changed[k] == 'append_only':
                     kept.append(str(after.get(k)))
-            if e.get('category') == 'unknown':
+            if e.get('category') == 'unknown' and not e.get('probe'):
                 unseen += 1
         parts = ['What Time Machine observed: ' + ('; '.join(changes) if changes else 'no recorded state changes') + '.']
         if kept:
             parts.append('Side effects that cannot be undone: ' + '; '.join(kept) + '.')
         if unseen:
-            parts.append(f'{unseen} step(s) on a site Time Machine cannot read; their outcome was not observed.')
-        if not self._probe_for(run):
+            parts.append(f'{unseen} step(s) changed nothing Time Machine could see on the page.' if self._reads_pages(run)
+                         else f'{unseen} step(s) on a site Time Machine cannot read; their outcome was not observed.')
+        if self._reads_pages(run):
+            parts.append('Read from the page itself; what a site does elsewhere is not checked.')
+        elif not self._probe_for(run):
             parts.append('No probe watches this site, so effects outside the computer are not checked.')
         return ' '.join(parts)
+
+    def _reads_pages(self, run):
+        return bool(self.adapters.get('web')) and run.get('web') is not False and not self._probe_for(run)
 
     # -- one step ------------------------------------------------------------------------------------
     def _step(self, sid, run, reply, approved=False, category=None, key=None):
@@ -815,13 +838,15 @@ class AutoRun:
             run['turn'], run['signature'] = run.get('turn', 0) + 1, signature
         run['effects'].append(eid)
         watch = None if probe or not changing or category in ('send', 'financial') else self._screen_before(sid, run, action)
+        if not changing and not probe and action['action'] in ('type', 'key'):
+            self._before_typing(sid, run)
         try:
             self.live.action(run['computer'], action)
         except Exception as error:
             return self._action_failed(sid, run, eid, action, error)
-        self._settle(sid, run, eid, action, probe, changing, explanation, reply)
+        self._settle(sid, run, eid, action, probe, changing, explanation, reply, watched=bool(watch))
         if watch:
-            self._screen_after(sid, run, eid, watch)
+            (self._web_after if watch[0] is self.adapters.get('web') else self._screen_after)(sid, run, eid, watch)
         return 'ok'
 
     def _stopped(self, sid):
@@ -846,7 +871,15 @@ class AutoRun:
 
     def _screen_before(self, sid, run, action):
         """Part 3, off unless switched on: what the page showed before a changing step on a site nothing else watches."""
-        screen = self.adapters.get('screen')
+        web, screen = self.adapters.get('web'), self.adapters.get('screen')
+        if web and run.get('web') is not False:
+            try:
+                now, typed = web.before(run['computer'], action), run.pop('before_typing', None)
+                if typed and typed['doc'] == now['doc']:   # what was typed since belongs to the step that saves it
+                    now = {**typed, 'clicked': now.get('clicked'), 'restless': now.get('restless')}
+                return web, now
+            except Exception as error:
+                self.sessions.record(sid, 'page_unread', {'reason': str(error)[:300]})
         if not screen or action['action'] == 'open_url':
             return None
         try:
@@ -854,6 +887,42 @@ class AutoRun:
         except Exception as error:
             self._screen_note(sid, run, error)
             return None
+
+    def _before_typing(self, sid, run):
+        """Typing saves nothing by itself, but the step that does needs to know what the page held before it."""
+        web = self.adapters.get('web')
+        if not web or run.get('web') is False or run.get('before_typing'):
+            return
+        try:
+            run['before_typing'] = self.live_page(web, run)
+        except Exception:
+            pass
+
+    @staticmethod
+    def live_page(web, run):
+        return web.live.page(run['computer'], {})
+
+    def _web_after(self, sid, run, eid, watch):
+        """Record what the page's own contents say this step did: changed something, only moved to another page, or sent something off."""
+        web, before = watch
+        try:
+            self.sleep(1.0)
+            found = web.after(run['computer'], before)
+        except Exception as error:
+            return self._screen_note(sid, run, error)
+        if not found:
+            return
+        if found['kind'] == 'sent':
+            what = f"it sent a form to {found['to']} ({found['label'][:80]})"
+            self.sessions.annotate(sid, eid, category='send')
+            self.sessions.record(sid, 'irreversible_side_effect', {'id': eid, 'effects': [what]})
+            self.chat.add(sid, 'system', ('This step cannot be undone: ' + what)[:3900])
+            return
+        self.sessions.annotate(sid, eid, probe={'source': 'web', 'target': found['target']}, source='web', before=found['before'],
+                               inverse='restore_conditional')
+        self.sessions.observe(sid, eid, found['after'], found['changed'])
+        if run['last']:
+            run['last'][-1] = (run['last'][-1][0], True)
 
     def _screen_after(self, sid, run, eid, watch):
         screen, url, before = watch
@@ -885,7 +954,7 @@ class AutoRun:
         if not warned:
             self.chat.add(sid, 'system', self._watched(run).label + ' could not be read, so steps are recorded as unverified and cannot be undone automatically: ' + reason[:300])
 
-    def _settle(self, sid, run, eid, action, probe, changing, explanation, reply):
+    def _settle(self, sid, run, eid, action, probe, changing, explanation, reply, watched=False):
         effect = self.sessions.get_effect(sid, eid)
         signature = json.dumps(action, sort_keys=True)
         if effect['status'] != 'pending':
@@ -895,6 +964,8 @@ class AutoRun:
         if not effect.get('probe'):
             if probe:   # the store was meant to be read but could not be
                 self._mark_unknown(sid, eid, 'The store could not be read before this step, so its outcome was not observed')
+            elif watched:
+                self.sessions.complete(sid, eid, f'The computer accepted the {action["action"]}. {where} was read before and after it')
             elif changing:
                 self.sessions.complete(sid, eid, f'The computer accepted the {action["action"]}. No probe watches {where}: '
                                                  'whether it changed anything outside the computer was not observed')

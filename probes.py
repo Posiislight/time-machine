@@ -2,8 +2,9 @@
 import json
 import os
 
-SOURCE_TIER = {'gmail': 'service', 'calendar': 'service', 'sheets': 'service', 'store': 'service', 'shopify': 'service', 'page': 'page', 'maritime_file': 'service', 'maritime_shell': 'service', 'screen': 'page'}
-SOURCE_LABEL = {'gmail': 'Google Gmail', 'calendar': 'Google Calendar', 'sheets': 'Google Sheets', 'store': 'Northwind Supply', 'shopify': 'Shopify', 'page': 'the page', 'maritime_file': 'the Maritime computer', 'maritime_shell': 'the Maritime computer', 'screen': 'the page'}
+SOURCE_TIER = {'gmail': 'service', 'calendar': 'service', 'sheets': 'service', 'store': 'service', 'shopify': 'service', 'page': 'page', 'maritime_file': 'service', 'maritime_shell': 'service', 'screen': 'page', 'web': 'page'}
+SOURCE_LABEL = {'gmail': 'Google Gmail', 'calendar': 'Google Calendar', 'sheets': 'Google Sheets', 'store': 'Northwind Supply', 'shopify': 'Shopify', 'page': 'the page', 'maritime_file': 'the Maritime computer', 'maritime_shell': 'the Maritime computer', 'screen': 'the page', 'web': 'the page'}
+PAGE_SOURCES = ('screen', 'web')   # read from the page a person sees, so never worded as an API confirmation
 MAX_KEYS = 200
 APP = 'app:'   # any connected app, read and restored through its own tools (tool_probe.py): 'app:<server>'
 MAX_BYTES = 256_000
@@ -32,7 +33,9 @@ def changed_keys(before, after):
 
 def evidence(source, detail):
     ok = sum(1 for d in detail if d['ok'])
-    if source == 'screen':   # a model read the picture: never worded as an API confirmation
+    if source == 'web' and detail and all('#Page ' in d['key'] for d in detail):   # only moved between pages: nothing was undone
+        return ('Returned to page: ' if ok == len(detail) else 'Not returned to page: ') + str(detail[0]['expected'])
+    if source in PAGE_SOURCES:
         word = 'Put back, checked on the page' if ok == len(detail) else 'Not restored, checked on the page'
         return f'{word}: {ok} of {len(detail)} values match'
     if tier(source) == 'page':
@@ -77,7 +80,9 @@ def registry():
     adapters = {'page': PageProbe()}
     import page_vision   # lazy: page_vision imports this module
     if page_vision.enabled():
+        import page_state
         adapters['screen'] = page_vision.PageVision()
+        adapters['web'] = page_state.PageState(by_hand=adapters['screen'])
     url, token = os.environ.get('STORE_URL', '').strip(), os.environ.get('STORE_ADMIN_TOKEN', '').strip()
     if url and token:
         from store_probe import StoreProbe   # lazy: store_probe imports this module

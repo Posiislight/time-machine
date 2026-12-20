@@ -97,9 +97,29 @@ case('mdn-theme', 'https://developer.mozilla.org/en-US/docs/Web/HTML', 'theme to
      js("JSON.stringify([document.documentElement.dataset.theme, localStorage.getItem('theme')])"),
      prepare=click('button:has-text("Theme")'))
 # -- shops
-case('lambda-currency', 'https://ecommerce-playground.lambdatest.io/index.php?route=product/product&product_id=40', 'add to wish list / compare',
-     [('button[title="Compare this Product"], button:has-text("Compare")', 'Compare this Product', 'Add the product to the comparison list.')],
-     js("document.cookie.length"), kind='add')
+L = 'https://ecommerce-playground.lambdatest.io/index.php?route='
+def lambda_add(page):
+    page.evaluate("() => fetch('index.php?route=checkout/cart/add',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'product_id=28&quantity=1'}).then(r=>r.text())")
+    page.goto(L + 'checkout/cart', wait_until='domcontentloaded')
+    page.wait_for_timeout(2000)
+LAMBDA_CART = js("[...document.querySelectorAll('#content form tbody tr')].map(r=>r.children[1].innerText.trim()+'|'+(r.querySelector('input')||{}).value)")
+case('lambda-cart-remove', L + 'checkout/cart', 'remove an item from a cart the server keeps', [('#content form tbody button.btn-danger', 'Remove', 'Remove the phone from the cart.')],
+     LAMBDA_CART, kind='remove', approved=True, category='delete', prepare=lambda_add)
+def lambda_qty(page):
+    lambda_add(page)
+    page.locator('#content form tbody input').first.fill('3')
+case('lambda-cart-qty', L + 'checkout/cart', 'quantity 1 to 3 in a cart the server keeps', [('#content form tbody button.btn-primary', 'Update', 'Click Update to save the quantity.')],
+     LAMBDA_CART, kind='quantity', prepare=lambda_add)
+case('lambda-currency', L + 'common/home', 'open a product page', [('a:has-text("iPod")', 'iPod', 'Open the product page.')], js("0"), kind='navigate')
+case('react-theme', 'https://react.dev/learn', 'theme to Dark', [('button[aria-label="Use Dark Mode"]', 'Use Dark Mode', 'Switch to dark mode.')], js("localStorage.getItem('theme')"))
+case('tailwind-theme', 'https://tailwindcss.com/docs/installation/using-vite', 'theme to Dark', [('[aria-label="Dark theme"], button[role=radio]:nth-child(3)', 'Dark theme', 'Choose the dark theme.')],
+     js("JSON.stringify([document.documentElement.className,localStorage.getItem('theme'),localStorage.getItem('currentTheme')])"))
+case('vite-theme', 'https://vite.dev/guide/', 'theme to Dark', [('button.VPSwitchAppearance', 'Switch to dark theme', 'Switch to the dark theme.')], js("localStorage.getItem('vitepress-theme-appearance')"))
+case('bbc-cookies', 'https://www.gov.uk/help/cookies', 'cookie settings', [('#radio-1-1, input[name="cookies-usage"][value="off"]', 'Off', 'Turn measuring cookies off.')], js("document.cookie"))
+case('w3-theme', 'https://www.w3schools.com/html/', 'dark mode', [('#tnb-dark-mode-toggle-btn, a[onclick*=darkmode i], button[onclick*=darkmode i]', 'Dark mode', 'Switch to dark mode.')], js("localStorage.getItem('preferredmode')"))
+case('rust-theme', 'https://doc.rust-lang.org/book/', 'theme to Navy', [('#mdbook-theme-navy, #navy', 'Navy', 'Choose the Navy theme.')], js("localStorage.getItem('mdbook-theme')"),
+     prepare=click('#mdbook-theme-toggle, #theme-toggle'))
+case('osm-nothing', 'https://excalidraw.com/', 'placeholder', [('[data-testid="toolbar-lock"], label[title*="Keep selected"]', 'Keep selected tool active', 'Lock the selected tool.')], js("JSON.parse(localStorage.getItem('excalidraw-state')||'{}').activeTool?.locked"))
 # -- search settings
 case('brave-theme', 'https://search.brave.com/settings', 'theme to Dark',
      [('label:has-text("Dark"), button:has-text("Dark")', 'Dark', 'Choose the Dark theme.')], js("document.cookie.split('; ').sort().join('; ')"))

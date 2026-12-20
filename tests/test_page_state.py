@@ -1,0 +1,232 @@
+"""Rewind from the page's own contents: what counts as a change, and every way an undo could be claimed without having happened."""
+import copy
+import os
+import tempfile
+import unittest
+
+import probes
+import undo
+from autorun import AutoRun
+from chat import Chat
+from control import Control
+from core import Store
+from page_state import PageState, Unclear, saved_changes
+from sessions import Sessions
+
+PAGE = 'https://shop.example/settings'
+
+
+class Site:
+    """A browser on one site. `kept` survives opening the page again; `shown` is what the open page holds."""
+    def __init__(self):
+        self.kept = {'controls': {'Theme': 'Light', 'Beta': 'off'}, 'rows': {'Milk': 'shown'}, 'headings': ['Settings'], 'local': {}, 'cookies': {}}
+        self.url, self.doc, self.clicked, self.opened, self.restless = PAGE, 1, None, [], {}
+        self.shown, self.on_set, self.redirect, self.broken, self.hidden = copy.deepcopy(self.kept), None, None, False, set()
+
+    def page(self, cid, args):
+        if args.get('open'):
+            for part in ('local', 'cookies'):
+                for k, v in (args.get(part) or {}).items():
+                    self.kept[part].pop(k, None) if v is None else self.kept[part].__setitem__(k, v)
+            self.opened.append(args['open'])
+            self.url, self.doc, self.shown = self.redirect or args['open'], self.doc + 1, copy.deepcopy(self.kept)
+            self.sync()
+        if args.get('set') and self.on_set:
+            self.on_set(self, args['set'])
+        out = copy.deepcopy(self.shown)
+        if self.broken:
+            out.update(controls={}, rows={}, headings=['Something went wrong'])
+        out['controls'] = {k: v for k, v in out['controls'].items() if k not in self.hidden}
+        return {**out, 'url': self.url, 'doc': self.doc, 'clicked': self.clicked, 'restless': self.restless}
+
+    def sync(self):
+        pass
+
+    def save(self, part, key, value):
+        self.kept[part][key] = self.shown[part][key] = value
+
+    # what autorun asks of a computer
+    def action(self, cid, action):
+        self.step()
+
+
+class Recorded(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        store = Store(os.path.join(tmp.name, 't.db'))
+        self.site = Site()
+        self.web = PageState(self.site)
+        self.sessions = Sessions(store)
+        self.agent = AutoRun(self.sessions, Control(store), Chat(store), live=self.site, adapters={'web': self.web}, sleep=lambda s: None)
+        self.sid = self.sessions.create('t', {'agent': {'recovery': 'logical', 'state': {'computer': 'c1', 'target': {'url': PAGE, 'host': 'shop.example'}}}})
+        self.undo = undo.Undo(self.sessions, {'web': self.web}, None)
+
+    def click(self, change):
+        self.site.step = change
+        self.agent.manual(self.sid, 'c1', {'action': 'left_click', 'coordinate': [5, 5]}, 'Click')
+        return self.sessions.effects(self.sid)[-1]
+
+    def rewind(self):
+        return self.undo.run_all(self.sid, self.sessions.state(self.sid)['effects'])
+
+    def evidence(self):
+        return [e['detail'] for e in self.sessions.state(self.sid)['events'] if e['kind'] == 'undone']
+
+    def theme(self):
+        self.site.save('controls', 'Theme', 'Dark')
+        self.site.save('local', 'theme', 'dark')
+
+
+class ChangeTest(Recorded):
+    def follow_storage(self):   # the page shows what its saved value says, as real ones do
+        self.site.sync = lambda: self.site.shown['controls'].__setitem__('Theme', 'Dark' if self.site.kept['local'].get('theme') == 'dark' else 'Light')
+
+    def test_a_saved_setting_is_recorded_put_back_and_read_again(self):
+        self.follow_storage()
+        e = self.click(self.theme)
+        self.assertEqual(undo.classify(e), 'conditional')
+        self.assertEqual((e['before']['web:shop.example#Theme'], e['after']['web:shop.example#Theme']), ('Light', 'Dark'))
+        self.assertEqual(self.rewind()['undone'], [e['id']])
+        self.assertNotIn('theme', self.site.kept['local'])
+        self.assertIn('Put back, checked on the page: 2 of 2', self.evidence()[0])
+
+    def test_a_setting_that_is_not_on_screen_is_still_seen(self):
+        e = self.click(lambda: self.site.save('local', 'theme', 'dark'))
+        self.assertEqual(undo.classify(e), 'conditional')
+        self.rewind()
+        self.assertNotIn('theme', self.site.kept['local'])
+
+    def test_a_site_that_writes_the_new_value_back_is_not_claimed(self):
+        self.click(self.theme)
+        self.site.sync = lambda: (self.site.save('local', 'theme', 'dark'), self.site.save('controls', 'Theme', 'Dark'))
+        result = self.rewind()
+        self.assertEqual((result['undone'], self.evidence()), ([], []))
+        self.assertEqual(result['stopped']['reason'], 'mismatch')
+
+    def test_a_setting_kept_by_the_site_is_put_back_with_the_same_control(self):
+        e = self.click(lambda: self.site.save('controls', 'Beta', 'on'))
+        self.site.on_set = lambda site, want: [site.save('controls', k, v) for k, v in want.items()]
+        self.assertEqual(self.rewind()['undone'], [e['id']])
+        self.assertEqual(self.site.kept['controls']['Beta'], 'off')
+
+    def test_a_control_that_goes_back_only_until_the_page_is_opened_again_is_not_claimed(self):
+        self.click(lambda: self.site.save('controls', 'Beta', 'on'))
+        self.site.on_set = lambda site, want: site.shown['controls'].update(want)
+        self.assertEqual((self.rewind()['undone'], self.evidence()), ([], []))
+
+    def test_a_value_someone_changed_since_is_left_alone(self):
+        self.follow_storage()
+        self.click(self.theme)
+        self.site.save('local', 'theme', 'sepia')
+        self.assertEqual(self.rewind()['stopped']['reason'], 'drift')
+        self.assertEqual(self.site.kept['local']['theme'], 'sepia')
+
+    def test_a_change_the_site_forgot_is_not_called_put_back(self):
+        self.click(lambda: self.site.shown['controls'].__setitem__('Beta', 'on'))
+        self.rewind()
+        self.assertIn('had not kept this change', self.evidence()[0])
+        self.assertNotIn('Put back', self.evidence()[0])
+
+    def test_an_error_page_does_not_prove_a_row_is_gone(self):
+        self.click(lambda: self.site.save('rows', 'Eggs', 'shown'))
+        self.site.broken = True
+        self.assertEqual((self.rewind()['undone'], self.evidence()), ([], []))
+
+    def test_a_sign_in_page_instead_of_the_page_is_not_claimed(self):
+        self.click(self.theme)
+        self.site.redirect = 'https://shop.example/login'
+        self.assertEqual((self.rewind()['undone'], self.evidence()), ([], []))
+
+    def test_a_control_no_longer_shown_is_never_counted_as_back(self):
+        self.click(lambda: self.site.save('controls', 'Beta', 'on'))
+        self.site.hidden = {'Beta'}
+        self.assertEqual((self.rewind()['undone'], self.evidence()), ([], []))
+
+    def test_typing_belongs_to_the_step_that_saves_it(self):
+        self.site.kept['controls']['Name'] = self.site.shown['controls']['Name'] = 'Ada'
+        self.site.step = lambda: self.site.shown['controls'].__setitem__('Name', 'Bea')
+        self.agent.manual(self.sid, 'c1', {'action': 'type', 'text': 'Bea'}, 'Type the name')
+        e = self.click(lambda: self.site.kept['controls'].__setitem__('Name', 'Bea'))
+        self.assertEqual(e['before']['web:shop.example#Name'], 'Ada')
+
+    def test_two_changes_in_one_saved_value_are_rewound_newest_first(self):
+        self.click(lambda: self.site.save('local', 'prefs', '{"a":1}'))
+        self.click(lambda: self.site.save('local', 'prefs', '{"a":1,"b":2}'))
+        self.assertEqual(len(self.rewind()['undone']), 2)
+        self.assertNotIn('prefs', self.site.kept['local'])
+
+
+class NotAChangeTest(Recorded):
+    def go(self):
+        self.site.url, self.site.doc = 'https://shop.example/about', 2
+
+    def test_moving_to_another_page_is_returned_to_not_undone(self):
+        e = self.click(self.go)
+        self.assertEqual(undo.classify(e), 'conditional')
+        self.rewind()
+        self.assertEqual(self.site.url, PAGE)
+        self.assertIn('Returned to page: ' + PAGE, self.evidence()[0])
+        self.assertNotIn('Put back', self.evidence()[0])
+
+    def test_a_page_that_could_not_be_returned_to_is_not_claimed(self):
+        self.click(self.go)
+        self.site.redirect = 'https://shop.example/login'
+        self.assertEqual((self.rewind()['undone'], self.evidence()), ([], []))
+
+    def test_visit_counters_are_not_changes(self):
+        def visit():
+            self.go()
+            for k, v in (('_ga', '1.2'), ('session_id', 'x'), ('app:lastSeen', '1796254718000'), ('CentralNoticeKV|impression', '3')):
+                self.site.save('local', k, v)
+        self.assertIn('Page ', list(self.click(visit)['changed'])[0])
+
+    def test_something_that_moves_by_itself_is_not_this_step(self):
+        self.site.restless = {'controls': ['Beta']}
+        self.assertFalse(self.click(lambda: self.site.save('controls', 'Beta', 'on'))['changed'])
+
+    def test_a_list_being_loaded_is_not_an_edit(self):
+        self.assertFalse(self.click(lambda: [self.site.save('rows', f'Story {i}', 'shown') for i in range(30)])['changed'])
+
+    def test_a_sent_form_is_shown_as_not_reversible(self):
+        self.site.clicked = {'submits': True, 'method': 'post', 'label': 'Send message'}
+        e = self.click(self.go)
+        self.assertEqual(undo.classify(e), 'irreversible')
+        self.assertEqual(self.rewind()['undone'], [])
+
+    def test_a_sent_form_that_also_shows_a_new_row_is_not_reversible(self):
+        self.site.clicked = {'submits': True, 'method': 'post', 'label': 'Post comment'}
+        def post():
+            self.site.doc = 2
+            self.site.save('rows', 'my comment', 'shown')
+        self.assertEqual(undo.classify(self.click(post)), 'irreversible')
+
+
+class NothingToClaimTest(Recorded):
+    def test_a_value_too_large_to_write_back_is_never_offered_alone(self):
+        e = self.click(lambda: self.site.save('local', 'app-code', {'big': 90000, 'crc': 5}))
+        self.assertFalse(e['changed'])
+        self.assertEqual(self.rewind()['undone'], [])
+
+    def test_a_large_value_that_stays_changed_stops_the_claim(self):
+        def both():
+            self.theme()
+            self.site.save('local', 'notes', {'big': 90000, 'crc': 5})
+        self.click(both)
+        self.assertEqual((self.rewind()['undone'], self.evidence()), ([], []))
+
+    def test_every_recorded_value_really_differs(self):
+        e = self.click(self.theme)
+        for k in e['changed']:
+            self.assertNotEqual(e['before'].get(k), e['after'].get(k), k)
+
+
+class PrivacyTest(unittest.TestCase):
+    def test_sign_ins_are_never_recorded(self):
+        before = {'local': {}, 'cookies': {}}
+        after = {'local': {'auth_token': 'a', 'blob': 'eyJhbGciOi', 'theme': 'dark'}, 'cookies': {'sessionid|x|/': {'value': '1'}}}
+        self.assertEqual(saved_changes(before, after, {}), {'local': {'theme': [None, 'dark']}, 'cookies': {}})
+
+
+if __name__ == '__main__':
+    unittest.main()
