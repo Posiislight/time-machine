@@ -837,9 +837,11 @@ class AutoRun:
         if signature != run.get('signature'):
             run['turn'], run['signature'] = run.get('turn', 0) + 1, signature
         run['effects'].append(eid)
-        watch = None if probe or not changing or category in ('send', 'financial') else self._screen_before(sid, run, action)
-        if not changing and not probe and action['action'] in ('type', 'key'):
-            self._before_typing(sid, run)
+        web = self.adapters.get('web') if run.get('web') is not False and not probe else None
+        typing = bool(web) and (action['action'] in ('type', 'key') and not changing or action['action'] == 'triple_click' and bool(action.get('text')))
+        watch = None if probe or typing or not changing or category in ('send', 'financial') else self._screen_before(sid, run, action)
+        if typing:
+            self._before_typing(sid, run, web)
         try:
             self.live.action(run['computer'], action)
         except Exception as error:
@@ -847,6 +849,8 @@ class AutoRun:
         self._settle(sid, run, eid, action, probe, changing, explanation, reply, watched=bool(watch))
         if watch:
             (self._web_after if watch[0] is self.adapters.get('web') else self._screen_after)(sid, run, eid, watch)
+        elif typing and run.get('before_typing'):
+            self._web_after(sid, run, eid, (web, run['before_typing']), typed=True)
         return 'ok'
 
     def _stopped(self, sid):
@@ -888,30 +892,31 @@ class AutoRun:
             self._screen_note(sid, run, error)
             return None
 
-    def _before_typing(self, sid, run):
-        """Typing saves nothing by itself, but the step that does needs to know what the page held before it."""
-        web = self.adapters.get('web')
-        if not web or run.get('web') is False or run.get('before_typing'):
-            return
+    def _before_typing(self, sid, run, web):
+        """Typing usually saves nothing by itself; the step that does needs to know what the page held before it."""
         try:
-            run['before_typing'] = self.live_page(web, run)
-        except Exception:
-            pass
+            now = web.before(run['computer'])
+        except Exception as error:
+            return self.sessions.record(sid, 'page_unread', {'reason': str(error)[:300]})
+        if (run.get('before_typing') or {}).get('doc') != now['doc']:
+            run['before_typing'] = now
 
-    @staticmethod
-    def live_page(web, run):
-        return web.live.page(run['computer'], {})
-
-    def _web_after(self, sid, run, eid, watch):
+    def _web_after(self, sid, run, eid, watch, typed=False):
         """Record what the page's own contents say this step did: changed something, only moved to another page, or sent something off."""
         web, before = watch
         try:
-            self.sleep(1.0)
+            self.sleep(0.5)
             found = web.after(run['computer'], before)
+            if not found and not typed:   # some sites answer a click late
+                self.sleep(1.5)
+                found = web.after(run['computer'], before)
         except Exception as error:
             return self._screen_note(sid, run, error)
-        if not found:
+        if not found or typed and not found.get('stored'):   # typed but not saved yet: the next step answers for it
             return
+        if typed:
+            run.pop('before_typing', None)
+            self.sessions.annotate(sid, eid, category='update')   # this site saves while you type
         if found['kind'] == 'sent':
             what = f"it sent a form to {found['to']} ({found['label'][:80]})"
             self.sessions.annotate(sid, eid, category='send')

@@ -84,6 +84,13 @@ for (const e of all) {
     const near = around(e, own);
     put(out.controls, (near && near !== own ? (own ? own + ' \u00b7 ' : '') + near : own) || codeName(e), tidy(e.value).slice(0, 200), null, 'field');
   } else if (/^H[123]$/.test(t) && shown(e) && out.headings.length < 12) { const h = textOf(e); if (h) out.headings.push(h.slice(0, 80)); }
+  if (/^(A|BUTTON)$/.test(t) || role === 'button' || role === 'link') {        // a cart or wish list counter: how most shops show what was added
+    const hint = [e.getAttribute('aria-label'), e.getAttribute('href'), e.getAttribute('class'), e.id, textOf(e)].map(v => typeof v === 'string' ? v : '').join(' ');
+    const what = hint.match(/\b(cart|bag|basket|wish ?list|favou?rites|compare)\b/i), n = (textOf(e) + ' ' + (e.getAttribute('aria-label') || '')).match(/(?:^|[^\d.,$\u20ac\u00a3])(\d{1,3})(?![\d.,%])/);
+    if (what && n && textOf(e).length < 40 && shown(e) && !e.closest('main li,main tr')) {
+      const key = 'Items in ' + what[1].toLowerCase(); if (!(key in out.controls)) out.controls[key] = n[1];
+    }
+  }
   if ((t === 'LI' || t === 'TR' || role === 'listitem' || role === 'row') && rowBoxes.length < 400 && shown(e)
       && !e.closest('nav,header,footer,[role=menu],[role=menubar],[role=listbox],[role=navigation],[role=tablist],[role=contentinfo]') && !popup(e)) rowBoxes.push(e);
 }
@@ -304,6 +311,13 @@ def handle(args):
         tab.settle()
         return {**tab.snap({}), 'set': done}
     first = tab.snap(ask)
+    if args.get('calm'):   # a row fades out, a total arrives: wait until the page stops changing
+        for _ in range(6):
+            time.sleep(0.5)
+            again = tab.snap({})
+            if all(again[part] == first[part] for part in ('url', 'doc', 'controls', 'rows', 'local', 'cookies')):
+                break
+            first = again
     if args.get('twice'):   # what moves by itself (clocks, counters, adverts) is not something the next click changed
         time.sleep(0.6)
         again = tab.snap({})

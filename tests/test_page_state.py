@@ -150,6 +150,37 @@ class ChangeTest(Recorded):
         e = self.click(lambda: self.site.kept['controls'].__setitem__('Name', 'Bea'))
         self.assertEqual(e['before']['web:shop.example#Name'], 'Ada')
 
+    def test_a_change_that_shows_late_is_still_recorded(self):
+        real, reads = self.site.page, []
+        def page(cid, args):
+            reads.append(args)
+            if len(reads) == 3:
+                self.site.save('controls', 'Beta', 'on')
+            return real(cid, args)
+        self.site.page = page
+        self.assertTrue(self.click(lambda: None)['changed'])
+
+    def typed(self, change, action=None):
+        self.site.step = change
+        self.agent.manual(self.sid, 'c1', action or {'action': 'triple_click', 'coordinate': [5, 5], 'text': '3'}, 'Type 3')
+        return self.sessions.effects(self.sid)[-1]
+
+    def test_typing_over_a_field_is_not_a_change_until_something_saves_it(self):
+        self.site.kept['controls']['Quantity'] = self.site.shown['controls']['Quantity'] = '1'
+        first = self.typed(lambda: self.site.shown['controls'].__setitem__('Quantity', '3'))
+        self.assertFalse(first['changed'])
+        def update():
+            self.site.doc += 1
+            self.site.kept['controls']['Quantity'] = '3'
+        second = self.click(update)
+        self.assertEqual((second['before']['web:shop.example#Quantity'], second['after']['web:shop.example#Quantity']), ('1', '3'))
+
+    def test_a_site_that_saves_while_typing_is_offered_at_that_step(self):
+        e = self.typed(lambda: self.site.save('local', 'note', 'milk'), {'action': 'type', 'text': 'milk'})
+        self.assertEqual(undo.classify(e), 'conditional')
+        self.assertEqual(self.rewind()['undone'], [e['id']])
+        self.assertNotIn('note', self.site.kept['local'])
+
     def test_two_changes_in_one_saved_value_are_rewound_newest_first(self):
         self.click(lambda: self.site.save('local', 'prefs', '{"a":1}'))
         self.click(lambda: self.site.save('local', 'prefs', '{"a":1,"b":2}'))

@@ -99,17 +99,22 @@ case('mdn-theme', 'https://developer.mozilla.org/en-US/docs/Web/HTML', 'theme to
 # -- shops
 L = 'https://ecommerce-playground.lambdatest.io/index.php?route='
 def lambda_add(page):
-    page.evaluate("() => fetch('index.php?route=checkout/cart/add',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'product_id=28&quantity=1'}).then(r=>r.text())")
+    page.evaluate("() => fetch('index.php?route=checkout/cart.add&language=en-gb',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'quantity=1&product_id=57'}).then(r=>r.text())")
     page.goto(L + 'checkout/cart', wait_until='domcontentloaded')
-    page.wait_for_timeout(2000)
-LAMBDA_CART = js("[...document.querySelectorAll('#content form tbody tr')].map(r=>r.children[1].innerText.trim()+'|'+(r.querySelector('input')||{}).value)")
-case('lambda-cart-remove', L + 'checkout/cart', 'remove an item from a cart the server keeps', [('#content form tbody button.btn-danger', 'Remove', 'Remove the phone from the cart.')],
-     LAMBDA_CART, kind='remove', approved=True, category='delete', prepare=lambda_add)
-def lambda_qty(page):
-    lambda_add(page)
-    page.locator('#content form tbody input').first.fill('3')
-case('lambda-cart-qty', L + 'checkout/cart', 'quantity 1 to 3 in a cart the server keeps', [('#content form tbody button.btn-primary', 'Update', 'Click Update to save the quantity.')],
-     LAMBDA_CART, kind='quantity', prepare=lambda_add)
+    page.wait_for_timeout(1500)
+case('lambda-cart-qty', L + 'checkout/cart', 'quantity 1 to 3 in a cart the server keeps',
+     [('#content tbody input[type=text], #content tbody input[name*=quantity]', 'Quantity', 'Type 3 as the quantity.', '3'),
+      ('#content tbody button.btn-primary', 'Update', 'Click Update to save the quantity.')],
+     js("[...document.querySelectorAll('#content tbody input[type=text], #content tbody input[name*=quantity]')].map(i=>i.value)"), kind='quantity', prepare=lambda_add)
+def ae_add(page):
+    page.goto('https://automationexercise.com/add_to_cart/1', wait_until='domcontentloaded')
+    page.goto('https://automationexercise.com/add_to_cart/2', wait_until='domcontentloaded')
+    page.goto('https://automationexercise.com/view_cart', wait_until='domcontentloaded')
+    page.wait_for_timeout(1200)
+case('ae-cart-remove', 'https://automationexercise.com/view_cart', 'remove one of two items from a cart the server keeps', [('#cart_info tbody tr:nth-child(1) a.cart_quantity_delete', 'x', 'Remove Blue Top from the cart.')],
+     js("[...document.querySelectorAll('#cart_info tbody tr')].map(r=>r.querySelector('.cart_description h4')?.innerText).sort()"), kind='remove', approved=True, category='delete', prepare=ae_add)
+case('ae-cart-add', 'https://automationexercise.com/product_details/1', 'add an item to a cart the server keeps', [('button:has-text("Add to cart")', 'Add to cart', 'Add Blue Top to the cart.')],
+     js("fetch('/view_cart').then(r=>r.text()).then(t=>[...new DOMParser().parseFromString(t,'text/html').querySelectorAll('#cart_info tbody tr h4')].map(h=>h.innerText))"), kind='add', approved=True)
 case('lambda-currency', L + 'common/home', 'open a product page', [('a:has-text("iPod")', 'iPod', 'Open the product page.')], js("0"), kind='navigate')
 case('react-theme', 'https://react.dev/learn', 'theme to Dark', [('button[aria-label="Use Dark Mode"]', 'Use Dark Mode', 'Switch to dark mode.')], js("localStorage.getItem('theme')"))
 case('tailwind-theme', 'https://tailwindcss.com/docs/installation/using-vite', 'theme to Dark', [('[aria-label="Dark theme"], button[role=radio]:nth-child(3)', 'Dark theme', 'Choose the dark theme.')],

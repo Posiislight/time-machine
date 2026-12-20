@@ -129,7 +129,7 @@ class PageState(probes.ProbeAdapter):
 
     def after(self, computer, before):
         """What the step did: {'kind': 'change' | 'page' | 'sent', ...} or None when nothing on the page moved."""
-        return self.compare(computer, before, self.live.page(computer, {}))
+        return self.compare(computer, before, self.live.page(computer, {'calm': True}))
 
     def compare(self, computer, b, a):
         host, restless = _host(b['url']), b.get('restless') or {}
@@ -183,7 +183,7 @@ class PageState(probes.ProbeAdapter):
         size = len(json.dumps(saved))
         target = {'computer': computer, 'url': b['url'], 'kind': 'change', 'saved': saved if size <= MAX_SAVED else {'local': {}, 'cookies': {}},
                   'too_big': size > MAX_SAVED, 'controls': {k: v for k, v in controls.items()}, 'rows': rows, 'steady': steady}
-        return {'kind': 'change', 'before': was, 'after': now, 'changed': changed, 'target': target}
+        return {'kind': 'change', 'stored': stored, 'before': was, 'after': now, 'changed': changed, 'target': target}
 
     # -- reading back ----------------------------------------------------------------------------
     def _values(self, target, state):

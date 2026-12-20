@@ -157,12 +157,14 @@ def run_case(case, out, headed=False, design='page'):
             sid = sessions.create(case.name, {'agent': {'recovery': 'logical', 'state': {'computer': 'local', 'target': {
                 'url': page.url, 'host': page.url.split('/')[2]}}}})
             result['truth_before'] = case.truth(page)
-            for at, (selector, label, explanation) in enumerate(case.clicks):
+            for at, (selector, label, explanation, *typed) in enumerate(case.clicks):
                 spot = page.locator(selector).first
                 spot.scroll_into_view_if_needed(timeout=8000)
                 box = spot.bounding_box()
                 reply = {'explanation': explanation, 'target': label, 'page_url': page.url, 'status': 'working',
                          'action': {'action': 'left_click', 'coordinate': [round(box['x'] + box['width'] / 2), round(box['y'] + box['height'] / 2) + BAR]}}
+                if typed:
+                    reply['action'].update(action='triple_click', text=typed[0])
                 log.append({'step': at + 1, 'click': label, 'url': page.url})
                 with agent._lock:
                     run = agent._runs.setdefault(sid, new_run(agent, sid))
@@ -202,7 +204,7 @@ def run_case(case, out, headed=False, design='page'):
     before, after, restored = (result.get(k) for k in ('truth_before', 'truth_after', 'truth_restored'))
     result['changed'] = before != after
     result['classes'] = sorted({e['class'] + (':page' if any('#Page ' in k for k in (e['changed'] or {})) else '') for e in result.get('effects', [])})
-    result['restored'] = bool(result.get('claimed') and restored is not None and restored == before and before != after)
+    result['restored'] = bool(result.get('claimed') and 'truth_restored' in result and restored == before and before != after)
     claims = [c for c in result.get('claimed') or [] if 'Put back' in c]
     result['false_claim'] = bool(claims and restored != before) or bool(claims and before == after)
     result['log'] = log
