@@ -12,6 +12,7 @@ import probes
 from page_vision import Unclear, address
 
 UNSEEN = '(not shown on the page)'
+MOST_ROWS = 150     # page_agent.py reads no more rows than this
 ROWS_AT_ONCE = 8   # more rows than this coming or going with one click is a list being loaded or opened, not an edit
 MAX_SAVED = 60_000
 # What sites keep for themselves: visits, adverts, experiments, sign-ins. Never recorded, never written back.
@@ -20,6 +21,7 @@ HOUSEKEEPING = re.compile(r'(?:^_|sess|\bsid\b|token|csrf|xsrf|auth|jwt|login|cr
                           r'campaign|consent|experiment|bucket|module[-_]?store|ab[-_]?test|last[-_]?(?:active|seen|visit|run|update|fetch)|timestamp|expir|heartbeat|cache|recent(?:ly)?[-_]?view|log[-_]?events?)', re.I)
 VOLATILE = re.compile(r'(?:time|date|stamp|_at$|At$|last|expires?|nonce|uuid|session|visit|count(?:er)?$|version$)', re.I)
 CLOCK = re.compile(r'^(?:1[5-9]\d{8}(?:\d{3}|\.\d+)?|\d{4}-\d\d-\d\dT[\d:.]+Z?|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$', re.I)
+PREFERENCE = re.compile(r'theme|dark|mode|colou?r|lang|locale|curr|region|country|pref|setting|option|font|size|layout|view|unit|filter|sort|cart|basket|wish|favou?r|saved|compare', re.I)
 SENDING = re.compile(r'\b(?:send|submit|post|publish|reply|comment|order|book|reserve|donate|subscribe|sign ?up|register|apply|pay)\b', re.I)
 
 
@@ -30,7 +32,8 @@ def enabled(env=None):
 
 def _leaves(value):
     if isinstance(value, dict):
-        return {k: _leaves(v) for k, v in sorted(value.items()) if not VOLATILE.search(str(k))}
+        return {k: _leaves(v) for k, v in sorted(value.items())
+                if not (VOLATILE.search(str(k)) and (isinstance(v, (int, float)) and not isinstance(v, bool) or CLOCK.match(str(v))))}
     if isinstance(value, list):
         return [_leaves(v) for v in value]
     return None if CLOCK.match(str(value)) else value
@@ -136,6 +139,8 @@ class PageState(probes.ProbeAdapter):
         same_host, same_page = host == _host(a['url']), address(b['url']) == address(a['url'])
         moved, reloaded = b['url'] != a['url'], b['doc'] != a['doc']
         saved = saved_changes(b, a, restless) if same_host else {'local': {}, 'cookies': {}}
+        if reloaded:   # a page saves things of its own while it loads: only something named like a choice is this step's
+            saved = {part: {k: v for k, v in values.items() if PREFERENCE.search(_saved_name(part, k))} for part, values in saved.items()}
         stored = any(not _too_big(v) for part in saved.values() for pair in part.values() for v in [pair[0] if _too_big(pair[0]) else pair[1]])
         controls, rows = {}, {}
         if same_page:
@@ -192,7 +197,7 @@ class PageState(probes.ProbeAdapter):
             raise Unclear(f"{target['url']} opened another page instead ({address(state['url'])})")
         steady = target.get('steady') or []
         seen = set(state['controls']) | set(state['rows']) | set(state['headings'])
-        if steady and not seen & set(steady):   # an error page or a sign-in wall has no rows either: that is not "removed"
+        if len(seen & set(steady)) * 2 < len(steady):   # an error page or a sign-in wall has no rows either: that is not "removed"
             raise Unclear('The page did not show what it showed before, so nothing on it can be compared')
         host = _host(target['url'])
         out = {}
@@ -201,6 +206,8 @@ class PageState(probes.ProbeAdapter):
         for k in target.get('rows') or {}:
             if k in state['rows']:
                 out[f'web:{host}#Item: {k}'[:200]] = 'shown'
+            elif len(state['rows']) >= MOST_ROWS:   # it may be further down than was read
+                out[f'web:{host}#Item: {k}'[:200]] = UNSEEN
         for part, values in (target.get('saved') or {}).items():
             for k in values:
                 value = _cookie(state[part].get(k))
@@ -213,7 +220,7 @@ class PageState(probes.ProbeAdapter):
         if target.get('kind') == 'page':
             state = self.live.page(target['computer'], {})
             return {f"web:{_host(target['url'])}#Page {address(target['to'])}"[:160]: state['url']}
-        return self._values(target, self.live.page(target['computer'], {'open': target['url']}))
+        return self._values(target, self.live.page(target['computer'], {'open': target['url'], 'calm': True}))
 
     def peek(self, target):
         state = self.live.page(target['computer'], {})

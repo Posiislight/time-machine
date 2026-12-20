@@ -595,6 +595,9 @@ class AutoRun:
                 reply = self.live.suggest(run['computer'], self._progress(run))
                 if not isinstance(reply, dict):
                     raise ValueError('The model did not return a usable action')
+                given = reply.get('action')
+                if given and not (isinstance(given, dict) and isinstance(given.get('action'), str) and given['action'].strip()):
+                    raise ValueError('The model did not return a usable action')   # garbled: nothing a person could approve
             except ValueError as error:
                 if 'usable action' not in str(error):
                     raise
@@ -842,6 +845,8 @@ class AutoRun:
         watch = None if probe or typing or not changing or category in ('send', 'financial') else self._screen_before(sid, run, action)
         if typing:
             self._before_typing(sid, run, web)
+        elif category in ('send', 'financial'):
+            run.pop('before_typing', None)   # what a sent message adds to the page is never a later step's change
         try:
             self.live.action(run['computer'], action)
         except Exception as error:

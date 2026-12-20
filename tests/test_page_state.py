@@ -212,6 +212,27 @@ class NotAChangeTest(Recorded):
                 self.site.save('local', k, v)
         self.assertIn('Page ', list(self.click(visit)['changed'])[0])
 
+    def test_what_a_page_saves_while_loading_is_not_this_step(self):
+        def reload():
+            self.site.doc = 2
+            self.site.save('cookies', 'PHP_ENGINE|x|/', {'value': '8.5'})
+            self.site.save('local', 'ext-quicksurvey-a', '54d7cf03')
+        self.assertFalse(self.click(reload)['changed'])
+
+    def test_a_preference_saved_by_a_link_that_opens_a_page_is_a_change(self):
+        def choose():
+            self.go()
+            self.site.save('cookies', 'site_lang|x|/', {'value': 'fr'})
+        self.assertIn('web:shop.example#Saved setting site_lang', self.click(choose)['changed'])
+
+    def test_a_garbled_action_is_asked_for_again_not_shown_for_approval(self):
+        replies = [{'status': 'working', 'explanation': 'Pick Dark', 'action': {'   ': ' click', 'coordinate': [1, 2]}}, {'status': 'done', 'action': None, 'explanation': 'Done'}]
+        self.site.suggest = lambda cid, task: replies.pop(0)
+        self.site.step = lambda: None
+        self.agent.start(self.sid, 'pick dark')
+        self.agent.wait(self.sid)
+        self.assertEqual(self.agent.status(self.sid)['state'], 'completed')
+
     def test_something_that_moves_by_itself_is_not_this_step(self):
         self.site.restless = {'controls': ['Beta']}
         self.assertFalse(self.click(lambda: self.site.save('controls', 'Beta', 'on'))['changed'])
@@ -250,6 +271,38 @@ class NothingToClaimTest(Recorded):
         e = self.click(self.theme)
         for k in e['changed']:
             self.assertNotEqual(e['before'].get(k), e['after'].get(k), k)
+
+
+    def test_a_row_out_of_reach_in_a_very_long_list_is_not_gone(self):
+        self.click(lambda: self.site.save('rows', 'Eggs', 'shown'))
+        real = self.site.page
+        def page(cid, args):
+            out = real(cid, args)
+            out['rows'] = {'Milk': 'shown', **{f'row {i}': 'shown' for i in range(149)}}
+            return out
+        self.site.page = page
+        self.assertEqual((self.rewind()['undone'], self.evidence()), ([], []))
+
+    def test_a_half_broken_page_proves_nothing(self):
+        self.site.kept['rows'].update({f'Item {i}': 'shown' for i in range(5)})
+        self.site.shown['rows'].update(self.site.kept['rows'])
+        self.click(lambda: self.site.save('rows', 'Eggs', 'shown'))
+        self.site.kept['rows'].clear()   # the list did not load; only the heading and the menu did
+        self.assertEqual((self.rewind()['undone'], self.evidence()), ([], []))
+
+    def test_a_setting_named_like_a_clock_is_still_a_setting(self):
+        e = self.click(lambda: self.site.save('local', 'prefs', '{"dateFormat":"DD/MM","lastSeen":1796254718000}'))
+        self.site.save('local', 'prefs', '{"dateFormat":"MM/DD","lastSeen":1796254719000}')
+        self.assertEqual(self.rewind()['stopped']['reason'], 'drift', e['changed'])
+
+    def test_what_a_sent_message_added_is_not_blamed_on_the_next_click(self):
+        self.site.step = lambda: self.site.shown['controls'].__setitem__('Note', 'hi')
+        self.agent.manual(self.sid, 'c1', {'action': 'type', 'text': 'hi'}, 'Type hi')
+        run = self.agent._runs[self.sid]
+        self.site.step = lambda: self.site.save('rows', 'hi (sent)', 'shown')
+        self.agent._dispatch(self.sid, run, {'explanation': 'Send', 'target': 'Send', 'page_url': PAGE, 'action': {'action': 'left_click', 'coordinate': [5, 5]}},
+                             approved=True, category='send', key='k')
+        self.assertFalse(self.click(lambda: None)['changed'])
 
 
 class PrivacyTest(unittest.TestCase):
