@@ -86,7 +86,7 @@ function customTask(configured, shop) {
           if (!id) throw new Error('Maritime returned no computer ID');
           const created = await post('/api/session/task', { title: task, computer: id, ...(target ? { target } : {}) });
           const notes = computer.reused && computer.note ? [computer.note] : [];
-          try { await post('/api/ui/autorun/start', { session: created.id, task }); }
+          try { await post('/api/ui/autorun/start', { session: created.id, task, max_steps: 45 }); }
           catch (e) { notes.push('The agent did not start: ' + e.message + ' The session is open; nothing has run on the computer.'); }
           try { if (notes.length) sessionStorage.setItem('tm-start-note-' + created.id, notes.join(' ')); } catch (_) { /* private mode */ }
           go('/s/' + created.id);
